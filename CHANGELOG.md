@@ -36,6 +36,12 @@
 
 详见 `wiki/dev/m0-plan.md` + `wiki/dev/progress.md`。
 
+### 模板同步评估(2026-10-26)
+
+- 模板 v1.13.x「sidecar 端口共存修复」回流评估 → **不适用**(M0 已剥离 sidecar,
+  无端口无杀戮路径,single-instance 已有等价实现;本工程实测复核通过)。
+  证据与三层修复对照表见 `wiki/dev/template-sync-v1.13-port-coexistence.md`。
+
 ---
 
 ## 以下为模板母体历史(本工程出身参考,不再维护)
