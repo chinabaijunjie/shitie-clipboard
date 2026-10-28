@@ -1,13 +1,53 @@
 /**
  * theme.ts 纯函数测试
  *
- * happy-dom 自带 localStorage / document.documentElement,无需 mock。
- * 每个测试前 clear 避免状态泄漏。
+ * localStorage 不在 happy-dom 的 globalThis 上(与 EventSource/matchMedia 同类,
+ * 见 src/test/setup.ts 注释),按项目约定在测试内 vi.stubGlobal 注入内存版;
+ * document.documentElement 由 happy-dom 自带,无需 mock。
+ * beforeEach 每测新建 Storage 实例 = 天然隔离,无需 clear。
  */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { STORAGE_KEYS } from '@core/constants'
 import { applyTheme, getInitialTheme, isThemeName } from '@core/theme'
+
+/** 内存版 Storage —— happy-dom 不把 localStorage 暴露到 globalThis,经 stubGlobal 注入 */
+class MemoryStorage implements Storage {
+  private readonly store = new Map<string, string>()
+
+  get length(): number {
+    return this.store.size
+  }
+
+  clear(): void {
+    this.store.clear()
+  }
+
+  getItem(key: string): string | null {
+    return this.store.get(key) ?? null
+  }
+
+  key(index: number): string | null {
+    return [...this.store.keys()][index] ?? null
+  }
+
+  removeItem(key: string): void {
+    this.store.delete(key)
+  }
+
+  setItem(key: string, value: string): void {
+    this.store.set(key, String(value))
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('localStorage', new MemoryStorage())
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  document.documentElement.className = ''
+})
 
 describe('isThemeName', () => {
   it('合法主题名返回 true', () => {
@@ -26,11 +66,6 @@ describe('isThemeName', () => {
 })
 
 describe('applyTheme', () => {
-  afterEach(() => {
-    localStorage.clear()
-    document.documentElement.className = ''
-  })
-
   it('设置 <html> class 为 theme-{name} dark', () => {
     applyTheme('dark')
     expect(document.documentElement.className).toBe('theme-dark dark')
@@ -57,11 +92,6 @@ describe('applyTheme', () => {
 })
 
 describe('getInitialTheme', () => {
-  afterEach(() => {
-    localStorage.clear()
-    document.documentElement.className = ''
-  })
-
   it('localStorage 有缓存时返回缓存值', () => {
     localStorage.setItem(STORAGE_KEYS.THEME, 'light')
     expect(getInitialTheme()).toBe('light')
