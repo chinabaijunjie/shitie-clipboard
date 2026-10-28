@@ -10,7 +10,8 @@
     "tauri": "tauri",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:typecheck": "tsc -p tsconfig.test.json --noEmit"
+    "test:typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "verify": "bash scripts/verify.sh"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.3.3",
