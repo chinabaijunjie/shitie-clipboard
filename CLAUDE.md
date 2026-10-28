@@ -73,7 +73,12 @@ clipboard-manager/
    太多再测,出错时来不及定位。每完成一个模块/函数,立即补测试并跑绿,再进下一块。
    不好测的系统交互(系统剪贴板/网络)也要把可测的决策逻辑抽成纯函数覆盖。详见 §1.22。
 
-完整 22 条通用原则 → `wiki/architecture/engineering-principles.md`。
+9. **诚实汇报三段式**：每次汇报工作结果必含 ①完成了什么 + 验证方式（跑了什么测试 /
+   查了什么命令）②没完成 / 失败 / 存疑什么（无异常也明写「未发现异常，检查方法是××」）
+   ③不确定事项标注「未验证」，禁用「应该 / 大概」代替检查结论。红线：未实际执行检查
+   不得声称「已检查」。完整纪律见工程原则 §1.23。
+
+完整 23 条通用原则 → `wiki/architecture/engineering-principles.md`。
 
 ---
 
@@ -81,7 +86,7 @@ clipboard-manager/
 
 | 你想做什么 | 用什么工具 |
 |-----------|-----------|
-| 查工程纪律：修 bug / 重构 / 新功能 | `wiki/architecture/engineering-principles.md`（20 条）|
+| 查工程纪律：修 bug / 重构 / 新功能 | `wiki/architecture/engineering-principles.md`（23 条）|
 | 查约束：技术红线（Tauri setup 时序坑 / SQLite）| `wiki/architecture/constraints.md` |
 | 查架构：进程模型 / 分层 / 关键资产 | `wiki/architecture/overview.md` |
 | 查进度：当前 TODO / 历史 | `wiki/dev/TODO.md` + `wiki/dev/progress.md` |
@@ -106,7 +111,14 @@ clipboard-manager/
   ① 开发中识别回流候选（对照 `wiki/process/reflux-signals.md`）→ 记 `wiki/dev/REFLUX-CANDIDATES.md`
   ② 收尾时（session-checklist 5.5）整理「回流提案文档」落盘 `wiki/dev/reflux-proposals/<主题>.md`，交给用户转达母工程
   ⚠️ **不直接改母工程仓库**（母工程读提案文档执行合并）。详见 `wiki/process/template-evolution-guide.md`
+- **🔁 AI 工具信号回流**（第二条回流通道 · 可选协作，勿打断正常工作、禁编造）：本工程合并前 review 用
+  `/zcode-pr-review`。开发/排查中发现某 bug 满足「所在代码在当初审查的 diff 范围内已存在，但当时报告
+  没报」→ 写一条漏报记录到 `/Users/baijunjie/Documents/infra/zcode-pr-review/telemetry/active/missed/`
+  （文件名 `<YYYYMMDD-HHMMSS>-<repo名>-<head7>.md`，键值行格式见同仓 `missed-bug-reflow-briefing.md`；
+  mkdir -p 后写入；路径失效时以该 skill SKILL.md 报告尾部声明为准）。diff 范围外的老问题、审查后新引入
+  的 bug 不算漏报。修复回执由 skill 印在报告尾部、审完即修，无需在此固化。机制与判别准则见
+  `wiki/process/knowledge-evolution-protocol.md`「AI 工具使用信号回流」
 
 ---
 
-_最后更新：2026-08-06（新增核心原则 7 模块化 + 8 随写随测 + §1.21/§1.22 完整纪律）_
+_最后更新：2026-10-28（同步模板 v1.12.0/v1.15.0：核心原则 9 诚实汇报三段式 + AI 工具信号回流条款）_
