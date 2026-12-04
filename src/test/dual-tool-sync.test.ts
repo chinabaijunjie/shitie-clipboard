@@ -8,12 +8,12 @@
  *   ② 整钩子层:临时目录建夹具、把钩子与版本检查脚本拷进去跑副本,看退出码与输出
  * 钩子按相对路径调 `scripts/check-version-sync.cjs`、按 cwd 跑 git,所以夹具里脚本和它要读的文件都要齐。
  *
- * `-B` + `sys.dont_write_bytecode` 双保险:import 式加载会在 scripts/hooks/ 下写 __pycache__,
- * 没有它 verify 第 4 件「工作区干净断言」会红(2026-12-04 审查员实测踩到)。
+ * `-B` + `sys.dont_write_bytecode` 双保险:import 式加载会在 scripts/hooks/ 下写字节码,
+ * 仓库不想留这种产物(.gitignore 的 __pycache__/ 只兜住 git 视角,所以用例断言的是真的一个都不新增)。
  * 夹具建在系统临时目录,afterAll 统一删除,仓库内外均无残留。
  */
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
@@ -122,6 +122,49 @@ function runHook(dir: string): RunResult {
   return run('python3', ['-B', path.join(dir, HOOK_REL)], dir)
 }
 
+/** python3 绝对路径:「找不到 node / git」的用例要把 PATH 指到不含它们的目录,不能靠 PATH 找解释器 */
+const PYTHON3 = (() => {
+  const probe = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' })
+  if (probe.error || probe.status !== 0) {
+    throw new Error(`取 python3 绝对路径失败: ${probe.error?.message ?? probe.stderr}`)
+  }
+  return probe.stdout.trim()
+})()
+
+/** 带指定 env 跑钩子(PATH 被改写的用例用) */
+function runHookWithEnv(dir: string, env: NodeJS.ProcessEnv): RunResult {
+  const result = spawnSync(PYTHON3, ['-B', path.join(dir, HOOK_REL)], { cwd: dir, encoding: 'utf8', env })
+  if (result.error) {
+    throw new Error(`spawn 失败: python3 ${result.error.message}`)
+  }
+  return { code: result.status, out: result.stdout + result.stderr }
+}
+
+/** 把工作区文件还原成 HEAD 版本(模拟「暂存了改动又把工作区还原」的钩子场景) */
+function restoreFromHead(repo: string, rel: string): void {
+  const head = git(repo, ['show', `HEAD:${rel}`])
+  if (head.code !== 0) {
+    throw new Error(`git show HEAD:${rel} 失败:\n${head.out}`)
+  }
+  writeFileSync(path.join(repo, rel), head.out)
+}
+
+/** 把原始字节直接塞进暂存区(plumbing:hash-object + update-index --cacheinfo),不动工作区文件 */
+function stageBytes(repo: string, rel: string, bytes: Buffer): void {
+  const hash = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: repo, input: bytes })
+  if (hash.error || hash.status !== 0) {
+    throw new Error(`git hash-object 失败: ${hash.stderr?.toString() ?? hash.error?.message}`)
+  }
+  const sha = hash.stdout.toString().trim()
+  const update = spawnSync('git', ['update-index', '--add', '--cacheinfo', `100644,${sha},${rel}`], {
+    cwd: repo,
+    encoding: 'utf8',
+  })
+  if (update.error || update.status !== 0) {
+    throw new Error(`git update-index 失败: ${update.stderr}`)
+  }
+}
+
 afterAll(() => {
   created.forEach((dir) => rmSync(dir, { recursive: true, force: true }))
 })
@@ -165,6 +208,18 @@ describe('pre-commit normalize()（纯函数层）', () => {
     const claude = '3. **读「核心原则 + 知识查询决策树」** — 基线\n'
     expect(normalizeCompare(agents, claude).out.trim()).toBe('EQUAL')
   })
+
+  it('AGENTS.md 的「（ZCode 还需额外…）」括号提示被剔除 → EQUAL', () => {
+    const agents = '# T\n\n- 规则正文（ZCode 还需额外装全局 rules 才有这条）\n'
+    const claude = '# T\n\n- 规则正文\n'
+    expect(normalizeCompare(agents, claude).out.trim()).toBe('EQUAL')
+  })
+
+  it('AGENTS.md 的「+「§8 通用工程纪律」」带书名号变体被剔除 → EQUAL', () => {
+    const agents = '3. **读「核心原则+「§8 通用工程纪律」」** — 基线\n'
+    const claude = '3. **读「核心原则」** — 基线\n'
+    expect(normalizeCompare(agents, claude).out.trim()).toBe('EQUAL')
+  })
 })
 
 describe('pre-commit 整钩子（临时夹具）', () => {
@@ -176,13 +231,15 @@ describe('pre-commit 整钩子（临时夹具）', () => {
     expect(r.code).toBe(0)
   })
 
-  it('版本号不一致 → 钩子退出 1（第 0 道总是跑，与暂存了什么无关）', () => {
+  it('版本号漂移已暂存、工作区又还原 → 钩子退出 1（第 0 道验的也是暂存区）', () => {
     const repo = makeFixture()
     initRepo(repo)
     const conf = path.join(repo, 'src-tauri/tauri.conf.json')
     const before = readFileSync(conf, 'utf8')
     expect(before.split('"version": "2.1.0"')).toHaveLength(2) // 恰好出现一次，替换才不打空
     writeFileSync(conf, before.replace('"version": "2.1.0"', '"version": "2.1.1"'))
+    git(repo, ['add', 'src-tauri/tauri.conf.json'])
+    restoreFromHead(repo, 'src-tauri/tauri.conf.json')
     const r = runHook(repo)
     expect(r.code).toBe(1)
     expect(r.out).toContain('版本号不一致')
@@ -221,18 +278,190 @@ describe('pre-commit 整钩子（临时夹具）', () => {
     expect(r.out).toContain('只剩一份')
   })
 
-  it('不是 git 仓库（git diff 失败）→ 退出 1，不把「git 失败」当成「无暂存文件」放行', () => {
+  it('不是 git 仓库 → 第 0 道先失败关闭，退出 1，转述 git 原话，不是裸 traceback', () => {
     const r = runHook(makeFixture())
     expect(r.code).toBe(1)
-    expect(r.out).toContain('git diff --cached 失败')
-    // 只转述 git 报错的首行:非 git 目录下 git diff 落进 --no-index 模式,会喷一整屏用法说明
-    expect(r.out).not.toContain('usage: git diff')
+    expect(r.out).toContain('没跑成')
+    expect(r.out).toContain('not a git repository')
+    // 不转述整屏用法说明:非 git 目录下 git 会喷 usage,对用户没用
+    expect(r.out).not.toContain('usage: git')
+    expect(r.out).not.toContain('Traceback')
   })
 
-  it('跑完夹具后真仓库没新增 __pycache__（否则 verify 的工作区干净断言会红）', () => {
+  it('跑完夹具后真仓库没新增 __pycache__（断言的是「跑完不新增」，不依赖 .gitignore 兜底）', () => {
     const pycache = path.resolve(ROOT, 'scripts/hooks/__pycache__')
     const before = existsSync(pycache)
     runHook(makeFixture())
     expect(existsSync(pycache)).toBe(before)
+  })
+
+  it('两份都 git rm 后提交 → 退出 1，提示本次提交会删掉两份，并给出 --no-verify 路径', () => {
+    const repo = makeFixture()
+    initRepo(repo)
+    expect(git(repo, ['rm', '-q', 'CLAUDE.md', 'AGENTS.md']).code).toBe(0)
+    const r = runHook(repo)
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('删掉两份规则文档')
+    expect(r.out).toContain('--no-verify')
+    expect(r.out).not.toContain('Traceback')
+  })
+
+  it('git rm --cached 单侧（工作区文件还在）→ 退出 1，提示只剩一份', () => {
+    const repo = makeFixture()
+    initRepo(repo)
+    expect(git(repo, ['rm', '--cached', '-q', 'CLAUDE.md']).code).toBe(0)
+    const r = runHook(repo)
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('只剩一份')
+    expect(r.out).toContain('CLAUDE.md')
+  })
+
+  it('git mv CLAUDE.md 改名 → 退出 1，提示只剩一份', () => {
+    const repo = makeFixture()
+    initRepo(repo)
+    expect(git(repo, ['mv', 'CLAUDE.md', 'FOO.md']).code).toBe(0)
+    const r = runHook(repo)
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('只剩一份')
+  })
+
+  it('漂移已暂存、工作区又还原 → 退出 1（验的是暂存区内容）', () => {
+    const repo = makeFixture()
+    initRepo(repo)
+    // 漂移行里别带文件名:归一化会把 CLAUDE.md / AGENTS.md 换成占位符,断言就对不上了
+    appendLine(repo, 'CLAUDE.md', '- **只加在暂存区的漂移行**\n')
+    git(repo, ['add', 'CLAUDE.md'])
+    restoreFromHead(repo, 'CLAUDE.md')
+    const r = runHook(repo)
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('不同步')
+    expect(r.out).toContain('只加在暂存区的漂移行')
+  })
+
+  it('HEAD 与暂存区都只有一份规则文档 → ℹ️ 跳过，退出 0', () => {
+    const repo = makeFixture()
+    initRepo(repo)
+    expect(git(repo, ['rm', '-q', 'CLAUDE.md']).code).toBe(0)
+    expect(git(repo, ['-c', 'commit.gpgsign=false', 'commit', '-qm', '单工具化:删掉 CLAUDE.md']).code).toBe(0)
+    appendLine(repo, 'AGENTS.md', '- **单工具仓库的漂移行**\n')
+    git(repo, ['add', 'AGENTS.md'])
+    const r = runHook(repo)
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('跳过')
+  })
+
+  it('首次提交只加一份规则文档（HEAD 未出生）→ ℹ️ 跳过，退出 0', () => {
+    const repo = makeFixture()
+    git(repo, ['init', '-q'])
+    git(repo, ['config', 'user.email', 'fixture@example.com'])
+    git(repo, ['config', 'user.name', 'fixture'])
+    rmSync(path.join(repo, 'CLAUDE.md'))
+    // 四个版本号文件也要进暂存区,否则第 0 道 --staged 读不到
+    git(repo, ['add', '-A'])
+    const r = runHook(repo)
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('跳过')
+  })
+
+  it('找不到 node → 退出 1，人话提示「找不到 node」，不含 Traceback', () => {
+    const emptyPath = newDir('shitie-dual-tool-emptybin-')
+    const repo = makeFixture()
+    initRepo(repo)
+    const r = runHookWithEnv(repo, { ...process.env, PATH: emptyPath })
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('找不到 node')
+    expect(r.out).not.toContain('Traceback')
+  })
+
+  it.skipIf(process.platform === 'win32')('找不到 git → 退出 1，人话提示「找不到 git」，不含 Traceback', () => {
+    const binDir = newDir('shitie-dual-tool-nodebin-')
+    symlinkSync(process.execPath, path.join(binDir, 'node'))
+    const repo = makeFixture()
+    initRepo(repo)
+    const r = runHookWithEnv(repo, { ...process.env, PATH: binDir })
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('找不到 git')
+    expect(r.out).not.toContain('Traceback')
+  })
+
+  it('红路径打印的「已知允许的差异」清单十项俱全（编号 1–10 + 关键词）', () => {
+    const repo = makeFixture()
+    initRepo(repo)
+    appendLine(repo, 'CLAUDE.md', '- **只加在一侧的漂移行**\n')
+    git(repo, ['add', 'CLAUDE.md'])
+    const r = runHook(repo)
+    expect(r.code).toBe(1)
+    // 只在「已知允许的差异」清单段里取编号,避免差异正文里「 3. **读…」这类上下文行混进来
+    const listSection = r.out.split('已知允许的差异')[1] ?? ''
+    const body = listSection.split('未同步差异')[0] ?? ''
+    const numbers = body
+      .split('\n')
+      .map((line) => line.match(/^\s+(\d+)\. /))
+      .filter((m): m is RegExpMatchArray => m !== null)
+      .map((m) => Number(m[1]))
+    expect([...new Set(numbers)].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    ;[
+      '整段（🔒 受保护）',
+      '专属补充整段',
+      '括号提示',
+      '」」短语',
+      '短语变体',
+      '说明块',
+      '连续空行折叠',
+      '视角词替换',
+      '文件名替换',
+      '「最后更新」行',
+    ].forEach((keyword) => expect(r.out).toContain(keyword))
+  })
+
+  it('HEAD 已出生但从未有规则文档、本次只加一份 → ℹ️ 跳过，退出 0', () => {
+    const repo = makeFixture()
+    initRepo(repo)
+    expect(git(repo, ['rm', '-q', 'CLAUDE.md', 'AGENTS.md']).code).toBe(0)
+    expect(git(repo, ['-c', 'commit.gpgsign=false', 'commit', '-qm', '单工具化:两份都删']).code).toBe(0)
+    copyFileSync(path.resolve(ROOT, 'AGENTS.md'), path.join(repo, 'AGENTS.md'))
+    git(repo, ['add', 'AGENTS.md'])
+    const r = runHook(repo)
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('首次加入')
+  })
+
+  it('HEAD 只有一份、本次提交把它删了 → 退出 1，提示删掉规则文档', () => {
+    const repo = makeFixture()
+    initRepo(repo)
+    expect(git(repo, ['rm', '-q', 'CLAUDE.md']).code).toBe(0)
+    expect(git(repo, ['-c', 'commit.gpgsign=false', 'commit', '-qm', '单工具化:删掉 CLAUDE.md']).code).toBe(0)
+    expect(git(repo, ['rm', '-q', 'AGENTS.md']).code).toBe(0)
+    const r = runHook(repo)
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('都不在了')
+    expect(r.out).toContain('--no-verify')
+  })
+
+  it('暂存区里的 CLAUDE.md 不是 UTF-8 → 退出 1，人话提示，不含 Traceback', () => {
+    const repo = makeFixture()
+    initRepo(repo)
+    // 'binary'(latin1)让 \xff\xfe 以原始字节进暂存区;默认 utf8 会把它们替换成 U+FFFD,就不是坏字节了
+    stageBytes(repo, 'CLAUDE.md', Buffer.from('# C\n\xff\xfe bad bytes\n', 'binary'))
+    const r = runHook(repo)
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('不是 UTF-8')
+    expect(r.out).toContain('没跑成')
+    expect(r.out).not.toContain('Traceback')
+  })
+
+  it('暂存区里的 CLAUDE.md 是 CRLF 换行 → 与 LF 的另一份视为同步，退出 0', () => {
+    const repo = makeFixture()
+    initRepo(repo)
+    // 经 latin1 串往返保字节:HEAD 内容按字节取出,每个 \n 处插入 \r,不受本机 core.autocrlf 影响
+    const head = spawnSync('git', ['show', 'HEAD:CLAUDE.md'], { cwd: repo })
+    if (head.error || head.status !== 0) {
+      throw new Error(`git show HEAD:CLAUDE.md 失败: ${head.stderr?.toString()}`)
+    }
+    const crlf = Buffer.from(head.stdout.toString('binary').replace(/\n/g, '\r\n'), 'binary')
+    stageBytes(repo, 'CLAUDE.md', crlf)
+    const r = runHook(repo)
+    expect(r.code).toBe(0)
+    expect(r.out).not.toContain('不同步')
   })
 })

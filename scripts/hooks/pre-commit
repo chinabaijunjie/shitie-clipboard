@@ -3,9 +3,10 @@
 pre-commit hook: 提交前两道检查（版本号一致性 + CLAUDE.md ↔ AGENTS.md 双工具同步）
 
 设计：
-0. 版本号一致性检查（总是跑，不过就阻塞）：`node scripts/check-version-sync.cjs`
-1. 双工具同步检查只在 CLAUDE.md 或 AGENTS.md 在暂存区时触发（其他改动放行）
-2. 对两个文件做 normalization（消除已知允许的差异）：
+0. 版本号一致性检查（总是跑，验暂存区版本，不过就阻塞）：`node scripts/check-version-sync.cjs --staged`
+1. 双工具同步检查只在暂存区里有 CLAUDE.md / AGENTS.md 的改动时触发（含删除、改名；其他改动放行）
+2. 比的是暂存区内容（将提交的内容），不是工作区
+3. 对两份内容做 normalization（消除已知允许的差异）：
    - 删除 AGENTS.md §8「通用工程纪律」整段（🔒 受保护，永不同步）
    - 删除 AGENTS.md Code Review ZCode 专属补充整段 + 通用清单 4 项「ZCode 专属补充」标记行
    - 删除 AGENTS.md 中"（ZCode 还需额外...）"括号提示（视角提示）
@@ -16,23 +17,99 @@ pre-commit hook: 提交前两道检查（版本号一致性 + CLAUDE.md ↔ AGEN
    - 视角词归一化：'Claude Code' / 'ZCode' → '__TOOL_NAME__'
    - 文件名归一化：'CLAUDE.md' / 'AGENTS.md' → '__TOOL_DOC__'
    - 删除「最后更新」行（时间戳描述）
-3. normalization 后做 diff，应该为空
-4. 如果不为空 → 列出未同步差异 + 阻塞 commit
-5. 两道检查都失败关闭：命令没跑成（找不到 node / git、git diff 报错）一律阻塞，
+4. normalization 后做 diff，应该为空
+5. 如果不为空 → 列出未同步差异 + 阻塞 commit
+6. 成对三态：两份都在本次提交里 → 比内容；仓库（HEAD）和本次提交一致地只有一份、或两份从未入库
+   → 跳过并出声；只有本次提交会把两份变成一份 / 零份 → 阻塞
+7. 两道检查都失败关闭：命令没跑成（找不到 node / git、git 报错、暂存区内容不是 UTF-8）一律阻塞，
    不把「没查成」当成「没问题」放行
-6. 两份规则文档只剩一份 → 阻塞并出声（多半是误删）；两份都不在才放行
-7. 兜底：确认为误报时 `git commit --no-verify` 跳过，并在 dual-tool-sync.md 补规则
-
-⚠️ 已知限制：比的是工作区里的文件，不是暂存区版本（见 scripts/README.md）。
+8. 兜底：确认为误报时 `git commit --no-verify` 跳过，并在 dual-tool-sync.md 补规则
 
 详见：wiki/process/dual-tool-sync.md
 """
+
+from __future__ import annotations
 
 import difflib
 import re
 import subprocess
 import sys
-from pathlib import Path
+
+
+class HookError(Exception):
+    """git / 编码层面的失败关闭报错；main 捕获后转成人话。别的异常不拦——真 bug 就该带堆栈炸出来。"""
+
+
+def run_git(*args: str) -> subprocess.CompletedProcess:
+    """跑一条 git 命令返回原始结果；git 本身没起来（不在 PATH / 不可执行）→ HookError。"""
+    try:
+        return subprocess.run(["git", *args], capture_output=True)
+    except OSError as err:
+        raise HookError(f"找不到 git 命令或不可执行（{err}）") from err
+
+
+def git_output(*args: str, what: str) -> bytes:
+    """跑一条 git 命令返回 stdout 的原始字节；git 没跑成 → HookError（失败关闭，转述 git 原话）。"""
+    result = run_git(*args)
+    if result.returncode != 0:
+        lines = result.stderr.decode("utf-8", "replace").strip().splitlines()
+        first = lines[0] if lines else "git 没有输出原因"
+        raise HookError(f"{what}失败（{first}）")
+    return result.stdout
+
+
+def staged_touched_rule_docs() -> bool:
+    """暂存区里是否有 CLAUDE.md / AGENTS.md 的改动（含删除与改名）。"""
+    out = git_output("diff", "--cached", "--name-status", what="看暂存区改动").decode("utf-8", "replace")
+    for line in out.splitlines():
+        fields = line.split("\t")
+        # 改名行是 R100\t旧名\t新名：fields[0] 是状态，其余全是路径，两个名字都算触及
+        if any(path in ("CLAUDE.md", "AGENTS.md") for path in fields[1:]):
+            return True
+    return False
+
+
+def index_rule_docs() -> set[str]:
+    """暂存区（index）里的规则文档集合。"""
+    out = git_output("ls-files", "--", "CLAUDE.md", "AGENTS.md", what="读暂存区的规则文档清单")
+    return set(out.decode("utf-8", "replace").splitlines()) - {""}
+
+
+def head_rule_docs() -> set[str]:
+    """HEAD 里的规则文档集合；仓库还没有 HEAD（首次提交前）→ 空集合。"""
+    probe = run_git("rev-parse", "--verify", "--quiet", "HEAD")
+    if probe.returncode != 0:
+        return set()
+    out = git_output("ls-tree", "--name-only", "HEAD", "--", "CLAUDE.md", "AGENTS.md", what="读 HEAD 的规则文档清单")
+    return set(out.decode("utf-8", "replace").splitlines()) - {""}
+
+
+def staged_text(doc: str) -> str:
+    """暂存区里的文档内容；UTF-8 严格解码，换行统一成 \\n（对齐原 Path.read_text() 的通用换行行为）。"""
+    raw = git_output("show", f":{doc}", what=f"读 {doc} 的暂存区内容")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as err:
+        raise HookError(f"{doc} 的暂存区内容不是 UTF-8 文本") from err
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def pair_verdict(head: set[str], index: set[str]) -> tuple[str, str | None]:
+    """成对三态判定，返回（结论，缺的那份）。
+
+    compare：两份都在本次提交里 → 比内容；block_single / block_none：只有这次提交会把两份变成
+    一份 / 零份 → 阻塞；skip：HEAD 和本次提交一致地只有一份、或两份从未入库 → 没有可比对象。
+    """
+    if len(index) == 2:
+        return ("compare", None)
+    if len(index) == 1:
+        if len(head) == 2:
+            missing = "CLAUDE.md" if "CLAUDE.md" not in index else "AGENTS.md"
+            return ("block_single", missing)
+        return ("skip", None)
+    if head:
+        return ("block_none", None)
+    return ("skip", None)
 
 
 def normalize(content: str, is_agents: bool) -> str:
@@ -120,57 +197,21 @@ def normalize(content: str, is_agents: bool) -> str:
 
 
 def version_check_passed() -> bool:
-    """第 0 道：版本号一致性检查，总是跑。失败关闭——没跑成也算不过。"""
+    """第 0 道：版本号一致性检查，总是跑，验暂存区版本。失败关闭——没跑成也算不过。"""
     try:
         result = subprocess.run(
-            ["node", "scripts/check-version-sync.cjs"],
+            ["node", "scripts/check-version-sync.cjs", "--staged"],
             capture_output=True,
             text=True,
         )
-    except FileNotFoundError:
-        print("❌ 版本号一致性检查没跑成：找不到 node 命令（请确认 node 在 PATH 里）")
+    except OSError as err:
+        print(f"❌ 版本号一致性检查没跑成：找不到 node 命令或不可执行（{err}）")
         return False
     if result.returncode != 0:
         print(result.stdout)
         print(result.stderr)
         return False
     return True
-
-
-def staged_rule_docs():
-    """暂存区里的 CLAUDE.md / AGENTS.md 清单；返回 None 表示 git 没跑成（调用方失败关闭）。"""
-    try:
-        result = subprocess.run(
-            ["git", "diff", "--cached", "--name-only"],
-            capture_output=True,
-            text=True,
-        )
-    except FileNotFoundError:
-        print("❌ 双工具同步检查没跑成：找不到 git 命令")
-        return None
-    if result.returncode != 0:
-        # 失败关闭：git 出错时输出为空，不看返回码就会被当成「没有暂存文件」放行。
-        # 只转述 stderr 首行：非 git 目录下 git diff 会落进 --no-index 模式，整屏用法说明对用户没用
-        print("❌ 双工具同步检查没跑成：git diff --cached 失败")
-        reason = result.stderr.strip().splitlines()
-        print(reason[0] if reason else "（git 没有输出原因）")
-        return None
-    names = result.stdout.strip().split("\n") if result.stdout.strip() else []
-    return [name for name in names if name in ("CLAUDE.md", "AGENTS.md")]
-
-
-def check_rule_docs_pair() -> bool:
-    """两份规则文档必须成对。只剩一份时出声（多半是误删），不静默放行。"""
-    claude_exists = Path("CLAUDE.md").exists()
-    agents_exists = Path("AGENTS.md").exists()
-    if claude_exists and agents_exists:
-        return True
-    if not claude_exists and not agents_exists:
-        print("ℹ️ CLAUDE.md 与 AGENTS.md 都不存在（单工具工程删掉了双工具文档？），双工具同步检查跳过")
-        return True
-    missing = "CLAUDE.md" if not claude_exists else "AGENTS.md"
-    print(f"❌ 双工具规则文档只剩一份：{missing} 不存在，是否误删？两份必须成对（见 wiki/process/dual-tool-sync.md）")
-    return False
 
 
 def print_desync_report(diff) -> None:
@@ -181,7 +222,7 @@ def print_desync_report(diff) -> None:
     print()
     print("本次 commit 涉及 CLAUDE.md 或 AGENTS.md，但归一化后两边内容不一致。")
     print()
-    # 这份清单要跟得上 normalize() 实际排除的差异（src/test/dual-tool-sync.test.ts 有锁）
+    # 这份清单要跟得上 normalize() 实际排除的差异；红路径用例断言十个编号与关键词都在
     print("📋 已知允许的差异（normalization 已排除，无需补同步）：")
     print("  1. AGENTS.md §8「通用工程纪律」整段（🔒 受保护）")
     print("  2. AGENTS.md Code Review ZCode 专属补充整段 + 通用清单 4 项标记")
@@ -209,31 +250,51 @@ def print_desync_report(diff) -> None:
     print("=" * 70)
 
 
+def dual_tool_check() -> int:
+    """第 1 道：双工具同步检查，比对的是暂存区内容。git 没跑成由 git_output 抛 HookError。"""
+    if not staged_touched_rule_docs():
+        return 0  # 本次提交不涉及规则文档，放行
+    head = head_rule_docs()
+    index = index_rule_docs()
+    verdict, missing = pair_verdict(head, index)
+    if verdict == "compare":
+        claude_norm = normalize(staged_text("CLAUDE.md"), is_agents=False)
+        agents_norm = normalize(staged_text("AGENTS.md"), is_agents=True)
+        if claude_norm == agents_norm:
+            return 0  # 暂存区内容同步，放行
+        print_desync_report(list(difflib.unified_diff(
+            claude_norm.split("\n"),
+            agents_norm.split("\n"),
+            fromfile="CLAUDE.md (normalized)",
+            tofile="AGENTS.md (normalized)",
+            lineterm="",
+        )))
+        return 1
+    if verdict == "block_single":
+        print(f"❌ 双工具规则文档只剩一份：{missing} 不在本次提交里（被 git rm / git rm --cached / 改名？）。"
+              "两份必须成对（见 wiki/process/dual-tool-sync.md）；确为有意 → git commit --no-verify")
+        return 1
+    if verdict == "block_none":
+        print("❌ 本次提交会删掉两份规则文档（CLAUDE.md 与 AGENTS.md 都不在了）：单工具化是有意的吗？"
+              "确为有意 → git commit --no-verify")
+        return 1
+    kept = sorted(index)[0] if index else ""
+    if head:
+        print(f"ℹ️ 规则文档在 HEAD 与本次提交里都只有一份（{kept}），没有可成对比对的对象，双工具同步检查跳过")
+    else:
+        # head 为空含两种情形:仓库还没有 HEAD、或 HEAD 里从未有过规则文档——对「本次提交」都是首次加入
+        print(f"ℹ️ 本次提交首次加入的规则文档只有一份（{kept}），没有可成对比对的对象，双工具同步检查跳过")
+    return 0
+
+
 def main() -> int:
     if not version_check_passed():
         return 1
-
-    staged = staged_rule_docs()
-    if staged is None:  # git 没跑成，失败关闭
+    try:
+        return dual_tool_check()
+    except HookError as err:
+        print(f"❌ 双工具同步检查没跑成：{err}")
         return 1
-    if not staged:
-        return 0  # 不涉及，放行
-    if not check_rule_docs_pair():
-        return 1
-
-    claude_norm = normalize(Path("CLAUDE.md").read_text(), is_agents=False)
-    agents_norm = normalize(Path("AGENTS.md").read_text(), is_agents=True)
-    if claude_norm == agents_norm:
-        return 0  # 同步，放行
-
-    print_desync_report(list(difflib.unified_diff(
-        claude_norm.split("\n"),
-        agents_norm.split("\n"),
-        fromfile="CLAUDE.md (normalized)",
-        tofile="AGENTS.md (normalized)",
-        lineterm="",
-    )))
-    return 1
 
 
 if __name__ == "__main__":

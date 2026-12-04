@@ -8,10 +8,10 @@
 
 钩子依次跑两道,任一不过就阻塞 commit:
 
-1. **版本号一致性检查**(总是跑):`node scripts/check-version-sync.cjs`,见下节
-2. **双工具同步检查**(只在 `CLAUDE.md` 或 `AGENTS.md` 在暂存区时跑):
+1. **版本号一致性检查**(总是跑):`node scripts/check-version-sync.cjs --staged`——验的也是暂存区版本,见下节
+2. **双工具同步检查**(暂存区里有 `CLAUDE.md` / `AGENTS.md` 的改动(含删除、改名)时跑):
    检查 `CLAUDE.md` ↔ `AGENTS.md` 同步状态(AGENTS.md 改动除 §8 外必须同步到 CLAUDE.md)。
-   ⚠️ 比的是**工作区**里的两份文件,不是暂存区版本
+   比的是**暂存区**里的两份文件(将提交的内容),不是工作区
 
 ### 双工具检查的设计
 
@@ -21,17 +21,18 @@
 3. 不为空 → 列出未同步差异 + 阻塞 commit
 4. 兜底:确认为误报时 `git commit --no-verify` 跳过,并在 `wiki/process/dual-tool-sync.md` 补规则
 
-### 失败关闭(2026-12-04 审查返工)
+### 失败关闭
 
-「没查成」不算「没问题」。下面几种情况一律阻塞 commit 并出声,不再静默放行:
+「没查成」不算「没问题」,下面几种情况一律阻塞 commit 并出声(2026-12-04 起两道检查都按此口径):
 
-- `git diff --cached` 没跑成(不是 git 仓库、index 损坏、`GIT_INDEX_FILE` 指向别处):不看返回码时输出为空,
-  会被当成「没有暂存文件」放行。现在转述 git 报错的首行后退出 1
-- 找不到 `node` / `git` 命令
-- 两份规则文档**只剩一份**(多半是 `git rm` 误删):提示是否误删后退出 1;两份都不在(单工具工程)才放行
+- 不在 git 仓库里:第 0 道读不到暂存区,转述 git 报错首行后退出 1
+- 找不到 `node` / `git` 命令(含不可执行):人话提示后退出 1
+- git 命令没跑成(index 损坏之类):转述 git 报错的首行,退出 1
+- 本次提交会让规则文档**只剩一份**或**两份都没了**:阻塞并出声。只有**这次提交**把两份变成一份 / 零份
+  才阻塞;仓库(HEAD)和本次提交一致地只有一份、或两份从未入库时跳过并出声(不是这次提交造成的)
+- 暂存区内容不是 UTF-8 文本:阻塞
 
-已知限制(没修,母工程的钩子同样如此):两道检查读的是**工作区**文件,不是暂存区版本——
-暂存了改过的文件又把工作区还原,钩子验的是旧内容。
+部分提交(`git commit <路径>`)时 git 给钩子的是临时索引,钩子读到的正是将提交的内容,属预期行为。
 
 ### 安装(钩子要符号链接进 `.git/hooks/` 才生效)
 
@@ -44,10 +45,11 @@ ln -sf ../../scripts/hooks/pre-commit .git/hooks/pre-commit
 > 一直没暴露,装上后立刻全红——① 版本号检查不认 `constants.ts` 派生自 `package.json` 的写法;
 > ② 归一化规则跟不上两份文件的现行文案。两处已修。「依赖应该有钩子」不如验证钩子真的在跑、能红能绿。
 
-行为锁:`src/test/dual-tool-sync.test.ts`(12 条)——`normalize()` 纯函数层(含「真仓库 golden」:两份文件
-归一化后必须相等)+ 整钩子层(临时 git 仓库夹具)。钩子是 Python 脚本而本工程没有 Python 测试运行器,
-测试用 `python3 -B` 驱动(`-B` 不写字节码,否则夹具跑完会在 `scripts/hooks/` 下留 `__pycache__`,
-verify 的工作区干净断言就红了)。
+行为锁:`src/test/dual-tool-sync.test.ts`——`normalize()` 纯函数层(含「真仓库 golden」:两份文件归一化后
+必须相等)+ 整钩子层(临时 git 仓库夹具),条数以 `npx vitest run src/test/dual-tool-sync.test.ts` 实跑为准。
+钩子是 Python 脚本而本工程没有 Python 测试运行器,测试用 `python3 -B` 驱动:`-B` 不写字节码——import 式
+加载会在 `scripts/hooks/` 下写 `__pycache__`,`.gitignore` 虽有兜底,仓库不想留这种产物,所以测试断言的是
+「跑完真的一个都不新增」。
 
 详见 `wiki/process/dual-tool-sync.md`。
 
@@ -69,8 +71,10 @@ verify 的工作区干净断言就红了)。
 报错分两种,别混:**「取不到」**(文件格式变了、读不到文件——点名文件,提示更新取值方式)和
 **「不一致」**(版本号没对齐)。取不到不等于一致,同样退出 1。
 
-- 用法:`node scripts/check-version-sync.cjs`;退出码 0 = 一致,1 = 不一致 / 取不到 / 没跑成
-- 行为锁:`src/test/version-sync.test.ts`(12 条,在临时目录搭夹具、把脚本拷进夹具跑副本)
+- 用法:`node scripts/check-version-sync.cjs [--staged]`;退出码 0 = 一致,1 = 不一致 / 取不到 / 没跑成。
+  pre-commit 钩子传 `--staged`(读暂存区,验将提交的内容);人手动跑不带参数(读工作区)
+- 行为锁:`src/test/version-sync.test.ts`(在临时目录搭夹具、把脚本拷进夹具跑副本,条数以
+  `npx vitest run src/test/version-sync.test.ts` 实跑为准)
 
 ---
 
