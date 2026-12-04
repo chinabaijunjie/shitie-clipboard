@@ -31,6 +31,9 @@ src-tauri/gen/
 # ZCode 会话计划(AI 客户端的本机会话产物,不入版本库;.zcode/agents/ 的子代理定义要跟踪)
 .zcode/plans/
 
+# Python 字节码缓存(pre-commit 钩子是 Python 脚本,被 import 式工具加载时会生成)
+__pycache__/
+
 # 环境变量
 .env
 .env.local
