@@ -35,6 +35,7 @@ clipboard-manager/
 ├── src/                     ← React 前端（components/core/lib + SpotlightPanel）
 ├── src-tauri/               ← Tauri 2 Rust 层（commands/ + error.rs + AppState）
 ├── scripts/                 ← 工具脚本（hooks/pre-commit 双工具同步检查）
+├── .zcode/agents/           ← 子代理定义（只读调查员 / 施工员，见模型搭配协作规范）
 └── wiki/                    ← 项目知识库（架构 / 决策 / 流程）
 ```
 
@@ -88,6 +89,7 @@ clipboard-manager/
 | 查架构：进程模型 / 分层 / 关键资产 | `wiki/architecture/overview.md` |
 | 查进度：当前 TODO / 历史 | `wiki/dev/TODO.md` + `wiki/dev/progress.md` |
 | 跨会话恢复 | `wiki/dev/new-session-starter.md` |
+| 写代码类工作怎么派工（主线 / 施工分工 · 任务书 · 交接包 · 子代理用法）| `wiki/process/model-pairing-protocol.md` |
 | 查当前任务规划（M0/M1+）| `wiki/dev/m0-plan.md` |
 
 ---
@@ -96,6 +98,7 @@ clipboard-manager/
 
 - **每次完成阶段性工作时 commit**——commit 前用 `wiki/process/code-review-checklist.md` 自检
 - **开发新模块前**先读 `wiki/index.md` 找对应设计文档
+- **模型搭配协作**：写代码类工作一律照 `wiki/process/model-pairing-protocol.md` 分工——主线模型定方案 / 审差异 / 拍板，施工模型施工 / 补测试 / 按审查意见修正；主线不自己动手写业务代码、测试、注释、文案（例外与上限见规范 §三）
 - **写/改 wiki 内容前**先读 `wiki/process/knowledge-base-guide.md`（防膨胀）
 - **改 AGENTS.md 后必须同步 CLAUDE.md**（除 §8 受保护内容，详见 `wiki/process/dual-tool-sync.md`）
 - **进度追踪**：每完成一个任务项立即更新 `wiki/dev/progress.md` + `wiki/dev/TODO.md`
@@ -184,4 +187,4 @@ clipboard-manager/
 
 ---
 
-_最后更新：2026-10-28（同步模板 v1.12.0/v1.15.0：核心原则 9 诚实汇报三段式 + AI 工具信号回流条款）_
+_最后更新：2026-12-04（同步模板 v1.18.0：模型搭配协作规范 + 两个子代理定义 `.zcode/agents/`）_
