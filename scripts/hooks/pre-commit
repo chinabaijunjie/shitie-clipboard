@@ -3,10 +3,10 @@
 pre-commit hook: 提交前两道检查（版本号一致性 + CLAUDE.md ↔ AGENTS.md 双工具同步）
 
 设计：
-0. 版本号一致性检查（总是跑，验暂存区版本，不过就阻塞）：`node scripts/check-version-sync.cjs --staged`
-1. 双工具同步检查只在暂存区里有 CLAUDE.md / AGENTS.md 的改动时触发（含删除、改名；其他改动放行）
-2. 比的是暂存区内容（将提交的内容），不是工作区
-3. 对两份内容做 normalization（消除已知允许的差异）：
+1. 版本号一致性检查（总是跑，验暂存区版本，不过就阻塞）：`node scripts/check-version-sync.cjs --staged`
+2. 双工具同步检查只在暂存区里有 CLAUDE.md / AGENTS.md 的改动时触发（含删除、改名；其他改动放行）
+3. 比的是暂存区内容（将提交的内容），不是工作区
+4. 对两份内容做 normalization（消除已知允许的差异）：
    - 删除 AGENTS.md §8「通用工程纪律」整段（🔒 受保护，永不同步）
    - 删除 AGENTS.md Code Review ZCode 专属补充整段 + 通用清单 4 项「ZCode 专属补充」标记行
    - 删除 AGENTS.md 中"（ZCode 还需额外...）"括号提示（视角提示）
@@ -17,13 +17,14 @@ pre-commit hook: 提交前两道检查（版本号一致性 + CLAUDE.md ↔ AGEN
    - 视角词归一化：'Claude Code' / 'ZCode' → '__TOOL_NAME__'
    - 文件名归一化：'CLAUDE.md' / 'AGENTS.md' → '__TOOL_DOC__'
    - 删除「最后更新」行（时间戳描述）
-4. normalization 后做 diff，应该为空
-5. 如果不为空 → 列出未同步差异 + 阻塞 commit
-6. 成对三态：两份都在本次提交里 → 比内容；仓库（HEAD）和本次提交一致地只有一份、或两份从未入库
-   → 跳过并出声；只有本次提交会把两份变成一份 / 零份 → 阻塞
-7. 两道检查都失败关闭：命令没跑成（找不到 node / git、git 报错、暂存区内容不是 UTF-8）一律阻塞，
+5. normalization 后做 diff，应该为空
+6. 如果不为空 → 列出未同步差异 + 阻塞 commit
+7. 成对判定（三类结论：比内容 / 阻塞 / 跳过，阻塞分「只剩一份」与「两份都没了」两种）：两份都在本次
+   提交里 → 比内容；只有本次提交让规则文档掉到不足两份（两份→一份 / 两份→零份 / 一份→零份）→ 阻塞；
+   仓库（HEAD）和本次提交一致地只有一份、或两份从未入库 → 跳过并出声
+8. 两道检查都失败关闭：命令没跑成（找不到 node / git、git 报错、暂存区内容不是 UTF-8）一律阻塞，
    不把「没查成」当成「没问题」放行
-8. 兜底：确认为误报时 `git commit --no-verify` 跳过，并在 dual-tool-sync.md 补规则
+9. 兜底：确认为误报时 `git commit --no-verify` 跳过，并在 dual-tool-sync.md 补规则
 
 详见：wiki/process/dual-tool-sync.md
 """
@@ -76,16 +77,24 @@ def index_rule_docs() -> set[str]:
 
 
 def head_rule_docs() -> set[str]:
-    """HEAD 里的规则文档集合；仓库还没有 HEAD（首次提交前）→ 空集合。"""
+    """HEAD 里的规则文档集合；HEAD 未出生（rev-parse --quiet 退出码 1）→ 空集合。
+
+    其他非零退出码说明仓库本身可能损坏，吞成「从未有过」会把坏仓库当成空集合放行，要炸出来。
+    """
     probe = run_git("rev-parse", "--verify", "--quiet", "HEAD")
-    if probe.returncode != 0:
+    if probe.returncode == 1:
         return set()
+    if probe.returncode != 0:
+        raise HookError(
+            f"探测 HEAD 是否存在失败（git rev-parse 退出码 {probe.returncode}）"
+            "——仓库可能损坏，先跑 git status / git fsck 看原因"
+        )
     out = git_output("ls-tree", "--name-only", "HEAD", "--", "CLAUDE.md", "AGENTS.md", what="读 HEAD 的规则文档清单")
     return set(out.decode("utf-8", "replace").splitlines()) - {""}
 
 
 def staged_text(doc: str) -> str:
-    """暂存区里的文档内容；UTF-8 严格解码，换行统一成 \\n（对齐原 Path.read_text() 的通用换行行为）。"""
+    """暂存区里的文档内容；UTF-8 严格解码，换行统一成 \\n（CRLF / CR 都归一）。"""
     raw = git_output("show", f":{doc}", what=f"读 {doc} 的暂存区内容")
     try:
         text = raw.decode("utf-8")
@@ -95,10 +104,12 @@ def staged_text(doc: str) -> str:
 
 
 def pair_verdict(head: set[str], index: set[str]) -> tuple[str, str | None]:
-    """成对三态判定，返回（结论，缺的那份）。
+    """成对判定，返回（结论，缺的那份）。
 
-    compare：两份都在本次提交里 → 比内容；block_single / block_none：只有这次提交会把两份变成
-    一份 / 零份 → 阻塞；skip：HEAD 和本次提交一致地只有一份、或两份从未入库 → 没有可比对象。
+    三类结论：比内容 / 阻塞 / 跳过，阻塞分「只剩一份」与「两份都没了」两种。
+    compare：两份都在本次提交里 → 比内容；block_single / block_none：只有这次提交让规则文档掉到
+    不足两份（两份→一份 / 两份→零份 / 一份→零份）→ 阻塞；skip：HEAD 和本次提交一致地只有一份、
+    或两份从未入库 → 没有可比对象。
     """
     if len(index) == 2:
         return ("compare", None)
@@ -197,19 +208,20 @@ def normalize(content: str, is_agents: bool) -> str:
 
 
 def version_check_passed() -> bool:
-    """第 0 道：版本号一致性检查，总是跑，验暂存区版本。失败关闭——没跑成也算不过。"""
+    """第 1 道：版本号一致性检查，总是跑，验暂存区版本。失败关闭——没跑成也算不过。"""
     try:
         result = subprocess.run(
             ["node", "scripts/check-version-sync.cjs", "--staged"],
             capture_output=True,
-            text=True,
         )
     except OSError as err:
         print(f"❌ 版本号一致性检查没跑成：找不到 node 命令或不可执行（{err}）")
         return False
     if result.returncode != 0:
-        print(result.stdout)
-        print(result.stderr)
+        # 不传 text=True:非 UTF-8 locale(如 LC_ALL=C)下它会按 locale 解码、中文输出直接炸;
+        # 这里解码只为打印人话,宽容无害
+        print(result.stdout.decode("utf-8", "replace"))
+        print(result.stderr.decode("utf-8", "replace"))
         return False
     return True
 
@@ -251,7 +263,7 @@ def print_desync_report(diff) -> None:
 
 
 def dual_tool_check() -> int:
-    """第 1 道：双工具同步检查，比对的是暂存区内容。git 没跑成由 git_output 抛 HookError。"""
+    """第 2 道：双工具同步检查，比对的是暂存区内容。git 没跑成由 git_output 抛 HookError。"""
     if not staged_touched_rule_docs():
         return 0  # 本次提交不涉及规则文档，放行
     head = head_rule_docs()
@@ -275,8 +287,8 @@ def dual_tool_check() -> int:
               "两份必须成对（见 wiki/process/dual-tool-sync.md）；确为有意 → git commit --no-verify")
         return 1
     if verdict == "block_none":
-        print("❌ 本次提交会删掉两份规则文档（CLAUDE.md 与 AGENTS.md 都不在了）：单工具化是有意的吗？"
-              "确为有意 → git commit --no-verify")
+        print("❌ 本次提交后两份规则文档都不在了（CLAUDE.md 与 AGENTS.md 均不在本次提交里）："
+              "单工具化是有意的吗？确为有意 → git commit --no-verify")
         return 1
     kept = sorted(index)[0] if index else ""
     if head:

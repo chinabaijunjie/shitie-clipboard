@@ -18,7 +18,7 @@
  *
  * 用法: node scripts/check-version-sync.cjs [--staged];--staged 从 git 暂存区读四个文件,给「要验将
  *   提交的内容」的调用方用(pre-commit 钩子暂存了改动又还原工作区时,读工作区验的是旧内容);不带参数读工作区
- * 返回: 0=一致, 1=不一致 / 取不到 / 没跑成(阻塞 commit)
+ * 返回: 0=一致, 1=不一致 / 取不到 / 没跑成(阻塞 commit)。内容按 UTF-8 严格解码、忽略开头的 BOM
  */
 const fs = require('fs')
 const path = require('path')
@@ -29,36 +29,51 @@ const root = path.resolve(__dirname, '..')
 const CONSTANTS_FILE = 'src/core/constants.ts'
 
 // 认不得的参数直接退出,别让调用方误以为验过了
-process.argv.slice(2).forEach((arg) => {
+const args = process.argv.slice(2)
+args.forEach((arg) => {
   if (arg !== '--staged') {
     console.error(`❌ 不认识的参数: ${arg}（本脚本只接受 --staged）`)
     process.exit(1)
   }
 })
-const staged = process.argv.slice(2).includes('--staged')
+const staged = args.includes('--staged')
+
+// 严格 UTF-8 解码并去掉开头 BOM:坏字节要炸出来而不是悄悄变 U+FFFD(否则坏文件可能被当正常内容放行);
+// BOM 不去掉,Cargo.toml 的 ^[package] 正则和 JSON.parse 都认不出带 BOM 的文件
+function decodeText(buffer, file) {
+  let text
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+  } catch (err) {
+    throw new Error(`读不到 ${file}：内容不是 UTF-8 文本（请另存为 UTF-8）`)
+  }
+  return text.replace(/^\uFEFF/, '')
+}
 
 // 读文本文件;--staged 走 git 暂存区,否则读工作区
 function readText(file) {
   if (staged) return readStaged(file)
+  let buffer
   try {
-    return fs.readFileSync(path.join(root, file), 'utf8')
+    buffer = fs.readFileSync(path.join(root, file))
   } catch (err) {
     throw new Error(`读不到 ${file}(${err.message})——文件被删了还是没权限?`)
   }
+  return decodeText(buffer, file)
 }
 
-// git show :<相对路径> 读暂存区内容(:路径相对仓库根,在子目录里跑也读得到,但仍显式传 cwd)
+// git show :<相对路径> 读暂存区内容(:路径相对仓库根,在子目录里跑也读得到,但仍显式传 cwd);不传 encoding 拿原始字节
 function readStaged(file) {
-  const result = spawnSync('git', ['show', `:${file}`], { cwd: root, encoding: 'utf8' })
+  const result = spawnSync('git', ['show', `:${file}`], { cwd: root })
   if (result.error) {
     // spawn 都没成(git 不在 PATH / 不可执行):给人话,原始 message 带上,别丢真实原因
     throw new Error(`读不到 ${file} 的暂存区版本（找不到 git 命令:${result.error.message}）——文件不在暂存区，或当前不在 git 仓库里?`)
   }
   if (result.status !== 0) {
-    const reason = (result.stderr || '').split('\n')[0].trim() || 'git 没有输出原因'
+    const reason = (result.stderr ? result.stderr.toString('utf8') : '').split('\n')[0].trim() || 'git 没有输出原因'
     throw new Error(`读不到 ${file} 的暂存区版本（${reason}）——文件不在暂存区，或当前不在 git 仓库里?`)
   }
-  return result.stdout
+  return decodeText(result.stdout, file)
 }
 
 // JSON 文件取顶层 version;不是 JSON、顶层不是对象(null 也算)、键没了或不是非空字符串 → null(由调用方按「取不到」报)

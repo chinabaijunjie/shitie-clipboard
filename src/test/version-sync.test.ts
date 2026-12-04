@@ -99,6 +99,22 @@ function initGit(dir: string): void {
   git(dir, [...user, '-c', 'commit.gpgsign=false', 'commit', '-m', 'fixture'])
 }
 
+/** 把原始字节直接塞进暂存区(plumbing:hash-object + update-index --cacheinfo),不动工作区文件 */
+function stageBytes(dir: string, rel: string, bytes: Buffer): void {
+  const hash = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: dir, input: bytes })
+  if (hash.error || hash.status !== 0) {
+    throw new Error(`git hash-object 失败: ${hash.stderr?.toString() ?? hash.error?.message}`)
+  }
+  const sha = hash.stdout.toString().trim()
+  const update = spawnSync('git', ['update-index', '--add', '--cacheinfo', `100644,${sha},${rel}`], {
+    cwd: dir,
+    encoding: 'utf8',
+  })
+  if (update.error || update.status !== 0) {
+    throw new Error(`git update-index 失败: ${update.stderr}`)
+  }
+}
+
 afterAll(() => {
   created.forEach((dir) => rmSync(dir, { recursive: true, force: true }))
 })
@@ -289,5 +305,54 @@ describe('check-version-sync.cjs', () => {
     expect(r.code).not.toBe(null)
     expect(r.out).toContain('没跑成')
     expect(r.out).toContain('找不到 git')
+  })
+
+  it('package.json 带 BOM → 正常识别版本号，退出 0', () => {
+    // Node 自己 require 带 BOM 的 JSON 完全正常,脚本没有理由更严:UTF-8 解码后去 BOM 再解析
+    const dir = makeFixture()
+    const bomPkg = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(toText({ name: 'fixture', version: '2.1.0' }), 'binary'),
+    ])
+    writeFileSync(path.join(dir, 'package.json'), bomPkg)
+    const r = run(dir)
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('版本号一致: 2.1.0')
+  })
+
+  it('package.json 含非 UTF-8 字节 → 退出 1，报「不是 UTF-8」，不报「取不到」也不报「一致」', () => {
+    const dir = makeFixture()
+    // 'binary'(latin1)让 \xff\xfe 以原始字节落盘;默认 utf8 写出的是合法 UTF-8,就造不出坏文件
+    const bad = Buffer.from('{"name":"fix\xff\xfeture","version":"2.1.0"}\n', 'binary')
+    writeFileSync(path.join(dir, 'package.json'), bad)
+    const r = run(dir)
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('不是 UTF-8')
+    expect(r.out).not.toContain('取不到')
+    expect(r.out).not.toContain('版本号一致')
+  })
+
+  it('--staged：暂存区的 package.json 含非 UTF-8 字节 → 退出 1，报「不是 UTF-8」', () => {
+    const dir = makeFixture()
+    initGit(dir)
+    const bad = Buffer.from('{"name":"fix\xff\xfeture","version":"2.1.0"}\n', 'binary')
+    stageBytes(dir, 'package.json', bad)
+    const r = run(dir, ['--staged'])
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('不是 UTF-8')
+  })
+
+  it('--staged：暂存区的 Cargo.toml 带 BOM → 正常识别版本号，退出 0', () => {
+    // BOM 在文件头会让 ^[package] 正则认不出来,去 BOM 要发生在取版本之前
+    const dir = makeFixture()
+    initGit(dir)
+    const bomCargo = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from('[package]\nname = "fixture"\nversion = "2.1.0"\n', 'binary'),
+    ])
+    stageBytes(dir, 'src-tauri/Cargo.toml', bomCargo)
+    const r = run(dir, ['--staged'])
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('版本号一致: 2.1.0')
   })
 })
