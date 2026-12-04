@@ -7,7 +7,7 @@
  * 夹具建在系统临时目录,afterAll 统一删除,仓库内外均无残留。
  */
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
@@ -70,13 +70,33 @@ function makeFixture(overrides: Partial<Fixture> = {}): string {
   return dir
 }
 
-function run(dir: string): { code: number | null; out: string } {
-  const result = spawnSync('node', [path.join(dir, SCRIPT_REL)], { cwd: dir, encoding: 'utf8' })
+function run(dir: string, args: string[] = [], env?: NodeJS.ProcessEnv): { code: number | null; out: string } {
+  const result = spawnSync('node', [path.join(dir, SCRIPT_REL), ...args], {
+    cwd: dir,
+    encoding: 'utf8',
+    ...(env ? { env } : {}),
+  })
   // spawn 本身失败(找不到 node)时直接抛,别让它变成一句不知所云的 expect(null)
   if (result.error) {
     throw new Error(`spawn 失败: node ${result.error.message}`)
   }
   return { code: result.status, out: result.stdout + result.stderr }
+}
+
+/** 夹具内的 git 调用;失败直接抛,别让后面的用例在没铺好的夹具上跑出假绿 */
+function git(dir: string, args: string[]): void {
+  const result = spawnSync('git', args, { cwd: dir, encoding: 'utf8' })
+  if (result.error || result.status !== 0) {
+    throw new Error(`git ${args.join(' ')} 失败: ${result.stderr || result.error?.message || '无输出'}`)
+  }
+}
+
+/** 夹具变成 git 仓库并提交全部文件(--staged 用例需要「有暂存区」);user 内联配,不依赖本机全局 git 配置 */
+function initGit(dir: string): void {
+  const user = ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com']
+  git(dir, ['init'])
+  git(dir, [...user, 'add', '-A'])
+  git(dir, [...user, '-c', 'commit.gpgsign=false', 'commit', '-m', 'fixture'])
 }
 
 afterAll(() => {
@@ -177,5 +197,97 @@ describe('check-version-sync.cjs', () => {
       expect(r.out).toContain(missing)
       expect(r.out).toContain('读不到')
     }
+  })
+
+  it('package.json 不是合法 JSON → 退出 1，报「取不到」，不报「不一致」', () => {
+    const r = run(makeFixture({ pkg: '{ broken' }))
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('取不到')
+    expect(r.out).not.toContain('版本号不一致')
+  })
+
+  it('package.json 的 version 是空串 → 取不到', () => {
+    const r = run(makeFixture({ pkg: { name: 'fixture', version: '' } }))
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('取不到')
+  })
+
+  it('package.json 的 version 不是字符串 → 取不到', () => {
+    const r = run(makeFixture({ pkg: { name: 'fixture', version: 3 } }))
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('取不到')
+  })
+
+  it('package.json 内容是 null → 取不到，不落进「没跑成」', () => {
+    const r = run(makeFixture({ pkg: 'null\n' }))
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('取不到')
+    expect(r.out).not.toContain('没跑成')
+  })
+
+  it('Cargo.toml 没有 [package] 段 → 取不到', () => {
+    const r = run(makeFixture({ cargo: 'name = "fixture"\nversion = "2.1.0"\n' }))
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('取不到')
+  })
+
+  it('--staged：暂存区内容与工作区不同 → 验的是暂存区', () => {
+    const dir = makeFixture()
+    initGit(dir)
+    // 暂存 2.1.1 后把工作区写回 2.1.0:钩子场景「暂存了改动又还原工作区」
+    writeFile(dir, 'package.json', toText({ name: 'fixture', version: '2.1.1' }))
+    git(dir, ['add', 'package.json'])
+    writeFile(dir, 'package.json', toText({ name: 'fixture', version: '2.1.0' }))
+    const stagedRun = run(dir, ['--staged'])
+    expect(stagedRun.code).toBe(1)
+    expect(stagedRun.out).toContain('版本号不一致')
+    // 不带参数仍读工作区,四个文件都是 2.1.0 → 过
+    const worktreeRun = run(dir)
+    expect(worktreeRun.code).toBe(0)
+  })
+
+  it('--staged：文件不在暂存区 → 非零退出，点名文件', () => {
+    const dir = makeFixture()
+    initGit(dir)
+    git(dir, ['rm', '--cached', 'src-tauri/tauri.conf.json'])
+    const r = run(dir, ['--staged'])
+    expect(r.code).not.toBe(0)
+    expect(r.code).not.toBe(null)
+    expect(r.out).toContain('src-tauri/tauri.conf.json')
+    // 锁住病种:必须走「git show 没跑成 → 没跑成」出口,而不是退成「取不到」
+    expect(r.out).toContain('暂存区版本')
+    expect(r.out).toContain('没跑成')
+  })
+
+  it('--staged：不在 git 仓库里 → 非零退出', () => {
+    const r = run(makeFixture(), ['--staged'])
+    expect(r.code).not.toBe(0)
+    expect(r.code).not.toBe(null)
+    expect(r.out).toContain('没跑成')
+  })
+
+  it('不认识的参数 → 退出 1', () => {
+    const r = run(makeFixture(), ['--bogus'])
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('不认识的参数')
+  })
+
+  it('没跑成时输出带堆栈（脚本自身的 bug 能定位到行号）', () => {
+    const r = run(makeFixture({ omit: ['package.json'] }))
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('读不到 package.json')
+    expect(r.out).toContain('    at ')
+  })
+
+  it.skipIf(process.platform === 'win32')('--staged：找不到 git 命令 → 非零退出，报错带原因', () => {
+    // PATH 只放一个 node 符号链接:node 跑得起来、git 找不到;Windows 建符号链接要权限,故 skipIf
+    const binDir = mkdtempSync(path.join(tmpdir(), 'shitie-version-sync-nodebin-'))
+    created.push(binDir)
+    symlinkSync(process.execPath, path.join(binDir, 'node'))
+    const r = run(makeFixture(), ['--staged'], { ...process.env, PATH: binDir })
+    expect(r.code).not.toBe(0)
+    expect(r.code).not.toBe(null)
+    expect(r.out).toContain('没跑成')
+    expect(r.out).toContain('找不到 git')
   })
 })

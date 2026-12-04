@@ -16,18 +16,30 @@
  * 失败关闭:文件读不到、版本号取不到、APP_VERSION 来源看不出,一律退出 1,
  * 并说清是哪个文件、怎么了。「取不到」(文件格式变了)和「不一致」(版本号没对齐)是两种病,分开报。
  *
- * 用法: node scripts/check-version-sync.cjs
- * 返回: 0=一致, 1=不一致(阻塞 commit)
+ * 用法: node scripts/check-version-sync.cjs [--staged];--staged 从 git 暂存区读四个文件,给「要验将
+ *   提交的内容」的调用方用(pre-commit 钩子暂存了改动又还原工作区时,读工作区验的是旧内容);不带参数读工作区
+ * 返回: 0=一致, 1=不一致 / 取不到 / 没跑成(阻塞 commit)
  */
 const fs = require('fs')
 const path = require('path')
+const { spawnSync } = require('child_process')
 
 const root = path.resolve(__dirname, '..')
 
 const CONSTANTS_FILE = 'src/core/constants.ts'
 
-// 读文本文件;读不到时抛一句带文件名的话,而不是裸堆栈
+// 认不得的参数直接退出,别让调用方误以为验过了
+process.argv.slice(2).forEach((arg) => {
+  if (arg !== '--staged') {
+    console.error(`❌ 不认识的参数: ${arg}（本脚本只接受 --staged）`)
+    process.exit(1)
+  }
+})
+const staged = process.argv.slice(2).includes('--staged')
+
+// 读文本文件;--staged 走 git 暂存区,否则读工作区
 function readText(file) {
+  if (staged) return readStaged(file)
   try {
     return fs.readFileSync(path.join(root, file), 'utf8')
   } catch (err) {
@@ -35,7 +47,21 @@ function readText(file) {
   }
 }
 
-// JSON 文件取顶层 version;不是 JSON、键没了或不是非空字符串 → null(由调用方按「取不到」报)
+// git show :<相对路径> 读暂存区内容(:路径相对仓库根,在子目录里跑也读得到,但仍显式传 cwd)
+function readStaged(file) {
+  const result = spawnSync('git', ['show', `:${file}`], { cwd: root, encoding: 'utf8' })
+  if (result.error) {
+    // spawn 都没成(git 不在 PATH / 不可执行):给人话,原始 message 带上,别丢真实原因
+    throw new Error(`读不到 ${file} 的暂存区版本（找不到 git 命令:${result.error.message}）——文件不在暂存区，或当前不在 git 仓库里?`)
+  }
+  if (result.status !== 0) {
+    const reason = (result.stderr || '').split('\n')[0].trim() || 'git 没有输出原因'
+    throw new Error(`读不到 ${file} 的暂存区版本（${reason}）——文件不在暂存区，或当前不在 git 仓库里?`)
+  }
+  return result.stdout
+}
+
+// JSON 文件取顶层 version;不是 JSON、顶层不是对象(null 也算)、键没了或不是非空字符串 → null(由调用方按「取不到」报)
 function getJsonVersion(file) {
   const text = readText(file)
   let parsed
@@ -45,6 +71,7 @@ function getJsonVersion(file) {
     if (!(err instanceof SyntaxError)) throw err
     return null
   }
+  if (parsed === null || typeof parsed !== 'object') return null
   return typeof parsed.version === 'string' && parsed.version !== '' ? parsed.version : null
 }
 
@@ -132,7 +159,7 @@ function main() {
 try {
   main()
 } catch (err) {
-  // 兜底:文件读不到之类的意外——失败关闭,留一句带文件名的人话
-  console.error(`❌ 版本号检查没跑成:${err.message}`)
+  // 兜底:文件读不到之类的意外——失败关闭,留一句带文件名的人话;堆栈一并打出,脚本自身的 bug 才能定位到行号
+  console.error(`❌ 版本号检查没跑成:${err.stack || err.message}`)
   process.exit(1)
 }
