@@ -54,6 +54,18 @@ ln -sf ../../scripts/hooks/pre-commit .git/hooks/pre-commit
 
 ---
 
+## macOS 系统 bash 3.2 兼容(写 shell 脚本前扫一遍)
+
+> 同步自模板 v1.24.0(母工程 mac-kanban 回流)。本工程 git 里的 shell 脚本目前只有 `verify.sh`
+> (2026-12-04 实测:下述第一条坑 0 命中;本机 `/bin/bash` 是 3.2.57)。
+
+- macOS 自带的 `/bin/bash` 是 3.2,和 Linux 上的 bash 4+ 行为不同;新写的 shell 脚本以它实跑过再交付
+- **`$var` 后面紧跟全角字符**(中文标点、汉字)会把全角字符的字节并进变量名,展开成未定义变量
+  (开了 `set -u` 直接报 unbound variable)——变量展开一律写 `${var}`
+- **没有 `wait -n`**(报 `wait: -n: invalid option`)——限流要等「任意一个任务结束」时,用轮询任务数替代
+
+---
+
 ## 历史脚本(已删)
 
 M0 架构清理时删除了以下模板母体专用脚本(本工程作为子工程不再需要):

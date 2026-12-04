@@ -79,7 +79,7 @@ clipboard-manager/
    ③不确定事项标注「未验证」，禁用「应该 / 大概」代替检查结论。红线：未实际执行检查
    不得声称「已检查」。完整纪律见工程原则 §1.23。
 
-完整 23 条通用原则 → `wiki/architecture/engineering-principles.md`。
+完整 24 条通用原则 → `wiki/architecture/engineering-principles.md`。
 
 ---
 
@@ -87,12 +87,15 @@ clipboard-manager/
 
 | 你想做什么 | 用什么工具 |
 |-----------|-----------|
-| 查工程纪律：修 bug / 重构 / 新功能 | `wiki/architecture/engineering-principles.md`（23 条）|
+| 查工程纪律：修 bug / 重构 / 新功能 | `wiki/architecture/engineering-principles.md`（24 条）|
 | 查约束：技术红线（Tauri setup 时序坑 / SQLite）| `wiki/architecture/constraints.md` |
 | 查架构：进程模型 / 分层 / 关键资产 | `wiki/architecture/overview.md` |
 | 查进度：当前 TODO / 历史 | `wiki/dev/TODO.md` + `wiki/dev/progress.md` |
 | 跨会话恢复 | `wiki/dev/new-session-starter.md` |
 | 写代码类工作怎么派工（主线 / 施工分工 · 任务书 · 交接包 · 子代理用法）| `wiki/process/model-pairing-protocol.md` |
+| 查双会话并行 / AI 会话收工纪律 / 引入格式化与静态检查工具 | `wiki/process/parallel-session-protocol.md` / `ai-session-discipline.md` / `toolchain-adoption-steps.md`|
+| 🛒 子工程来取上新（对照模板新增、自己判断、自助同步）| 母工程 `wiki/sync-menu.md`（路径见 `wiki/dev/new-session-starter.md`「模板上新对照」段）|
+| ✍️ 子工程签到 / 端口认领（母工程唯一允许子工程编辑的文件）| 母工程 `wiki/roster.md`（路径同上；本工程无 sidecar，端口填 `—`）|
 | 查当前任务规划（M0/M1+）| `wiki/dev/m0-plan.md` |
 
 ---
@@ -100,20 +103,23 @@ clipboard-manager/
 ## 工作规则
 
 - **每次完成阶段性工作时 commit**——commit 前用 `wiki/process/code-review-checklist.md` 自检
+- **任何改动完成标准**：`npm run verify` 四件套全绿（build + vitest + cargo test + 工作区干净断言）
 - **开发新模块前**先读 `wiki/index.md` 找对应设计文档
 - **模型搭配协作**：写代码类工作一律照 `wiki/process/model-pairing-protocol.md` 分工——主线模型定方案 / 审差异 / 拍板，施工模型施工 / 补测试 / 按审查意见修正；主线不自己动手写业务代码、测试、注释、文案（例外与上限见规范 §三）
 - **写/改 wiki 内容前**先读 `wiki/process/knowledge-base-guide.md`（防膨胀）
 - **改 AGENTS.md 后必须同步 CLAUDE.md**（除 §8 受保护内容，详见 `wiki/process/dual-tool-sync.md`）
 - **进度追踪**：每完成一个任务项立即更新 `wiki/dev/progress.md` + `wiki/dev/TODO.md`
-- **改动生效验证**（改完代码主动让服务加载新代码，不等用户提醒）：改前端 `.ts/.tsx` → 提示用户刷新浏览器；改 `src-tauri/` → 告知需重跑 tauri dev
+- **改动生效验证**（改完代码主动让服务加载新代码，不等用户提醒）：改前端 `.ts/.tsx` → 提示用户刷新浏览器；改 `src-tauri/` → 告知需重跑 tauri dev；
+  清 dev 链只按精确 PID 杀、禁 `pkill -f` / `killall`（见 `wiki/process/ai-session-discipline.md`）
 - **会话结束时**（识别到结束信号即启动）：
   - ⚠️ **第一件事：读 `wiki/dev/session-checklist.md` 按清单收尾**
   - 触发词：「存档」「下次继续」「换个新窗口」「今天先到这」「收尾」「结束」等
   - 收尾完成后**主动向用户报告核查结果**
 - **🔴 子工程回流职责**（本工程是模板子工程时）：
   ① 开发中识别回流候选（对照 `wiki/process/reflux-signals.md`）→ 记 `wiki/dev/REFLUX-CANDIDATES.md`
-  ② 收尾时（session-checklist 5.5）整理「回流提案文档」落盘 `wiki/dev/reflux-proposals/<主题>.md`，交给用户转达母工程
-  ⚠️ **不直接改母工程仓库**（母工程读提案文档执行合并）。详见 `wiki/process/template-evolution-guide.md`
+  ② 收尾时（session-checklist 5.5）整理「回流提案文档」落盘 `wiki/dev/reflux-proposals/<日期>-<主题>.md`，交给用户转达母工程
+  ⚠️ **不直接改母工程仓库**（母工程读提案文档执行合并，回执由用户带回）；**唯一例外**：母工程 `wiki/roster.md`
+  子工程名册可编辑（签到 / 端口认领 / 修正对齐，只动自己那一行）。详见 `wiki/process/template-evolution-guide.md`
 - **🔁 AI 工具信号回流**（第二条回流通道 · 可选协作，勿打断正常工作、禁编造）：本工程合并前 review 用
   `/zcode-pr-review`。开发/排查中发现某 bug 满足「所在代码在当初审查的 diff 范围内已存在，但当时报告
   没报」→ 写一条漏报记录到 `/Users/baijunjie/Documents/infra/zcode-pr-review/telemetry/active/missed/`
@@ -124,4 +130,4 @@ clipboard-manager/
 
 ---
 
-_最后更新：2026-12-04（同步模板 v1.18.0：模型搭配协作规范 + 两个子代理定义 `.zcode/agents/`）_
+_最后更新：2026-12-04（同步模板 v1.17.0 ~ v1.24.3：模型搭配协作规范 + 子代理定义；名册唯一例外；回流提案带日期与回执；verify 完成标准；工程纪律 24 条）_
