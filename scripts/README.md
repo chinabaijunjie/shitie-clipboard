@@ -4,26 +4,53 @@
 
 ---
 
-## hooks/pre-commit — 双工具同步检查
+## hooks/pre-commit — 提交前两道检查
 
-检查 `CLAUDE.md` ↔ `AGENTS.md` 同步状态(AGENTS.md 改动除 §8 外必须同步到 CLAUDE.md)。
+钩子依次跑两道,任一不过就阻塞 commit:
 
-### 设计
+1. **版本号一致性检查**(总是跑):`node scripts/check-version-sync.cjs`,见下节
+2. **双工具同步检查**(只在 `CLAUDE.md` 或 `AGENTS.md` 在暂存区时跑):
+   检查 `CLAUDE.md` ↔ `AGENTS.md` 同步状态(AGENTS.md 改动除 §8 外必须同步到 CLAUDE.md)。
+   ⚠️ 比的是**工作区**里的两份文件,不是暂存区版本
 
-1. 只在 `CLAUDE.md` 或 `AGENTS.md` 在暂存区时触发(其他改动放行)
-2. 对两个文件做 normalization(消除已知允许的差异:AGENTS.md §8 受保护段、视角词、时间戳等)
-3. normalization 后做 diff,应该为空
-4. 不为空 → 列出未同步差异 + 阻塞 commit
-5. 兜底:确认为误报时 `git commit --no-verify` 跳过,并在 `wiki/process/dual-tool-sync.md` 补规则
+### 双工具检查的设计
 
-### 安装
+1. 对两个文件做 normalization(消除已知允许的差异:AGENTS.md §8 受保护段、视角词、时间戳等,
+   允许的差异清单见 `wiki/process/dual-tool-sync.md`)
+2. normalization 后做 diff,应该为空
+3. 不为空 → 列出未同步差异 + 阻塞 commit
+4. 兜底:确认为误报时 `git commit --no-verify` 跳过,并在 `wiki/process/dual-tool-sync.md` 补规则
+
+### 安装(钩子要符号链接进 `.git/hooks/` 才生效)
 
 ```bash
 cd <工程根目录>
 ln -sf ../../scripts/hooks/pre-commit .git/hooks/pre-commit
 ```
 
+> ⚠️ 历史教训(2026-12-04):本工程从创建起这个钩子就没装进 `.git/hooks/`,所以下面两处存量失效
+> 一直没暴露,装上后立刻全红——① 版本号检查不认 `constants.ts` 派生自 `package.json` 的写法;
+> ② 归一化规则跟不上两份文件的现行文案。两处已修。「依赖应该有钩子」不如验证钩子真的在跑、能红能绿。
+
 详见 `wiki/process/dual-tool-sync.md`。
+
+---
+
+## check-version-sync.cjs — 版本号一致性检查
+
+版本号单一真相源是 `package.json`,另两处跟随,三处必须相等:
+
+| 文件 | 取什么 |
+|---|---|
+| `package.json` | `version`(真相源) |
+| `src-tauri/Cargo.toml` | `[package] version` |
+| `src-tauri/tauri.conf.json` | `version` |
+
+`src/core/constants.ts` 的 `APP_VERSION` 必须**派生自** `package.json`(`import pkg` + `= pkg.version`);
+写死字面量的旧写法仍当第 4 处版本号一起比对;来源看不出 → 红(失败关闭)。
+
+- 用法:`node scripts/check-version-sync.cjs`;退出码 0 = 一致,1 = 不一致
+- 行为锁:`src/test/version-sync.test.ts`(7 条,在临时目录搭夹具跑)
 
 ---
 

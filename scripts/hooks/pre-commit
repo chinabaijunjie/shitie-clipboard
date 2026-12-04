@@ -9,6 +9,9 @@ pre-commit hook: 检查 CLAUDE.md ↔ AGENTS.md 双工具同步状态
    - 删除 AGENTS.md Code Review ZCode 专属补充整段 + 通用清单 4 项「ZCode 专属补充」标记行
    - 删除 AGENTS.md 中"（ZCode 还需额外...）"括号提示（视角提示）
    - 删除 AGENTS.md 中"+「§8 通用工程纪律」"短语（视角提示）
+   - 删除 AGENTS.md 中" + §8 通用工程纪律"短语变体（如启动 3 步第 3 条）
+   - 删除 CLAUDE.md「§8 由全局 rules 覆盖」说明块（blockquote，AGENTS.md 无此块）
+   - 折叠连续空行为单个（两边同样生效）
    - 视角词归一化：'Claude Code' / 'ZCode' → '__TOOL_NAME__'
    - 文件名归一化：'CLAUDE.md' / 'AGENTS.md' → '__TOOL_DOC__'
    - 删除「最后更新」行（时间戳描述）
@@ -34,6 +37,7 @@ def normalize(content: str, is_agents: bool) -> str:
     result = []
     in_protected_section = False  # §8 段（🔒 受保护）
     in_zcode_supplement = False   # Code Review ZCode 专属补充段
+    in_claude_note = False        # CLAUDE.md「§8 由全局 rules 覆盖」说明块
 
     for line in lines:
         # 跳过「最后更新」行（时间戳会变）
@@ -45,6 +49,18 @@ def normalize(content: str, is_agents: bool) -> str:
         line = line.replace("ZCode", "__TOOL_NAME__")
         line = line.replace("CLAUDE.md", "__TOOL_DOC__")
         line = line.replace("AGENTS.md", "__TOOL_DOC__")
+
+        # CLAUDE.md 侧：跳过「§8 由全局 rules 覆盖」说明块（blockquote，视角提示）
+        # AGENTS.md 无此块（§8 正文直接在文件内），属于允许差异
+        if not is_agents:
+            if line.startswith("> §8 通用工程纪律"):
+                in_claude_note = True
+                continue
+            if in_claude_note:
+                if line.startswith(">"):
+                    continue
+                in_claude_note = False
+                # 落到下方正常处理（非引用行）
 
         if is_agents:
             # §8 段开始（🔒 受保护）
@@ -81,13 +97,19 @@ def normalize(content: str, is_agents: bool) -> str:
             line = line.replace(" + 「§8 通用工程纪律」", "")
             line = line.replace("+「§8 通用工程纪律」", "")
 
+            # 删除" + §8 通用工程纪律"短语变体（无书名号，如启动 3 步第 3 条）
+            line = line.replace(" + §8 通用工程纪律", "")
+
             # 跳过 Code Review 通用清单中的「ZCode 专属补充」标记行
             if "__TOOL_NAME__ 专属补充" in line:
                 continue
 
         result.append(line)
 
-    return "\n".join(result)
+    # 折叠连续空行为单个（两边同样生效；消除说明块跳过后残留的多余空行差异）
+    normalized = "\n".join(result)
+    normalized = re.sub(r"\n{3,}", "\n\n", normalized)
+    return normalized
 
 
 def main() -> int:
