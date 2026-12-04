@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-pre-commit hook: 检查 CLAUDE.md ↔ AGENTS.md 双工具同步状态
+pre-commit hook: 提交前两道检查（版本号一致性 + CLAUDE.md ↔ AGENTS.md 双工具同步）
 
 设计：
-1. 只在 CLAUDE.md 或 AGENTS.md 在暂存区时触发（其他改动放行）
+0. 版本号一致性检查（总是跑，不过就阻塞）：`node scripts/check-version-sync.cjs`
+1. 双工具同步检查只在 CLAUDE.md 或 AGENTS.md 在暂存区时触发（其他改动放行）
 2. 对两个文件做 normalization（消除已知允许的差异）：
    - 删除 AGENTS.md §8「通用工程纪律」整段（🔒 受保护，永不同步）
    - 删除 AGENTS.md Code Review ZCode 专属补充整段 + 通用清单 4 项「ZCode 专属补充」标记行
@@ -17,11 +18,17 @@ pre-commit hook: 检查 CLAUDE.md ↔ AGENTS.md 双工具同步状态
    - 删除「最后更新」行（时间戳描述）
 3. normalization 后做 diff，应该为空
 4. 如果不为空 → 列出未同步差异 + 阻塞 commit
-5. 兜底：确认为误报时 `git commit --no-verify` 跳过，并在 dual-tool-sync.md 补规则
+5. 两道检查都失败关闭：命令没跑成（找不到 node / git、git diff 报错）一律阻塞，
+   不把「没查成」当成「没问题」放行
+6. 两份规则文档只剩一份 → 阻塞并出声（多半是误删）；两份都不在才放行
+7. 兜底：确认为误报时 `git commit --no-verify` 跳过，并在 dual-tool-sync.md 补规则
+
+⚠️ 已知限制：比的是工作区里的文件，不是暂存区版本（见 scripts/README.md）。
 
 详见：wiki/process/dual-tool-sync.md
 """
 
+import difflib
 import re
 import subprocess
 import sys
@@ -112,65 +119,80 @@ def normalize(content: str, is_agents: bool) -> str:
     return normalized
 
 
-def main() -> int:
-    # 版本号一致性检查(总是跑)
-    version_check = subprocess.run(
-        ["node", "scripts/check-version-sync.cjs"],
-        capture_output=True,
-        text=True,
-    )
-    if version_check.returncode != 0:
-        print(version_check.stdout)
-        print(version_check.stderr)
-        return 1
-
-    # 只在 CLAUDE.md 或 AGENTS.md 在暂存区时触发双工具同步检查
-    result = subprocess.run(
-        ["git", "diff", "--cached", "--name-only"],
-        capture_output=True,
-        text=True,
-    )
-    staged = result.stdout.strip().split("\n") if result.stdout.strip() else []
-    if "CLAUDE.md" not in staged and "AGENTS.md" not in staged:
-        return 0  # 不涉及，放行
-
-    claude_path = Path("CLAUDE.md")
-    agents_path = Path("AGENTS.md")
-    if not claude_path.exists() or not agents_path.exists():
-        return 0  # 文件不存在（异常情况），放行
-
-    claude_norm = normalize(claude_path.read_text(), is_agents=False)
-    agents_norm = normalize(agents_path.read_text(), is_agents=True)
-
-    if claude_norm == agents_norm:
-        return 0  # 同步，放行
-
-    # 不同步，列出差异
-    import difflib
-    diff = list(
-        difflib.unified_diff(
-            claude_norm.split("\n"),
-            agents_norm.split("\n"),
-            fromfile="CLAUDE.md (normalized)",
-            tofile="AGENTS.md (normalized)",
-            lineterm="",
+def version_check_passed() -> bool:
+    """第 0 道：版本号一致性检查，总是跑。失败关闭——没跑成也算不过。"""
+    try:
+        result = subprocess.run(
+            ["node", "scripts/check-version-sync.cjs"],
+            capture_output=True,
+            text=True,
         )
-    )
+    except FileNotFoundError:
+        print("❌ 版本号一致性检查没跑成：找不到 node 命令（请确认 node 在 PATH 里）")
+        return False
+    if result.returncode != 0:
+        print(result.stdout)
+        print(result.stderr)
+        return False
+    return True
 
+
+def staged_rule_docs():
+    """暂存区里的 CLAUDE.md / AGENTS.md 清单；返回 None 表示 git 没跑成（调用方失败关闭）。"""
+    try:
+        result = subprocess.run(
+            ["git", "diff", "--cached", "--name-only"],
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        print("❌ 双工具同步检查没跑成：找不到 git 命令")
+        return None
+    if result.returncode != 0:
+        # 失败关闭：git 出错时输出为空，不看返回码就会被当成「没有暂存文件」放行。
+        # 只转述 stderr 首行：非 git 目录下 git diff 会落进 --no-index 模式，整屏用法说明对用户没用
+        print("❌ 双工具同步检查没跑成：git diff --cached 失败")
+        reason = result.stderr.strip().splitlines()
+        print(reason[0] if reason else "（git 没有输出原因）")
+        return None
+    names = result.stdout.strip().split("\n") if result.stdout.strip() else []
+    return [name for name in names if name in ("CLAUDE.md", "AGENTS.md")]
+
+
+def check_rule_docs_pair() -> bool:
+    """两份规则文档必须成对。只剩一份时出声（多半是误删），不静默放行。"""
+    claude_exists = Path("CLAUDE.md").exists()
+    agents_exists = Path("AGENTS.md").exists()
+    if claude_exists and agents_exists:
+        return True
+    if not claude_exists and not agents_exists:
+        print("ℹ️ CLAUDE.md 与 AGENTS.md 都不存在（单工具工程删掉了双工具文档？），双工具同步检查跳过")
+        return True
+    missing = "CLAUDE.md" if not claude_exists else "AGENTS.md"
+    print(f"❌ 双工具规则文档只剩一份：{missing} 不存在，是否误删？两份必须成对（见 wiki/process/dual-tool-sync.md）")
+    return False
+
+
+def print_desync_report(diff) -> None:
+    """不同步时给用户看的东西：原因、已排除的允许差异清单、归一化后的差异、两条处理路径。"""
     print("=" * 70)
     print("❌ CLAUDE.md ↔ AGENTS.md 不同步")
     print("=" * 70)
     print()
     print("本次 commit 涉及 CLAUDE.md 或 AGENTS.md，但归一化后两边内容不一致。")
     print()
+    # 这份清单要跟得上 normalize() 实际排除的差异（src/test/dual-tool-sync.test.ts 有锁）
     print("📋 已知允许的差异（normalization 已排除，无需补同步）：")
     print("  1. AGENTS.md §8「通用工程纪律」整段（🔒 受保护）")
     print("  2. AGENTS.md Code Review ZCode 专属补充整段 + 通用清单 4 项标记")
     print("  3. AGENTS.md 中「（ZCode 还需额外...）」括号提示")
     print("  4. AGENTS.md 中「+「§8 通用工程纪律」」短语")
-    print("  5. 视角词替换：'Claude Code' ↔ 'ZCode'")
-    print("  6. 文件名替换：'CLAUDE.md' ↔ 'AGENTS.md'")
-    print("  7. 「最后更新」行的时间戳/描述")
+    print("  5. AGENTS.md 中「 + §8 通用工程纪律」短语变体（无书名号，如启动 3 步第 3 条）")
+    print("  6. CLAUDE.md 启动 3 步后「§8 由全局 rules 覆盖」说明块（blockquote）")
+    print("  7. 连续空行折叠为单个")
+    print("  8. 视角词替换：'Claude Code' ↔ 'ZCode'")
+    print("  9. 文件名替换：'CLAUDE.md' ↔ 'AGENTS.md'")
+    print("  10. 「最后更新」行的时间戳/描述")
     print()
     print("📋 未同步差异（normalized diff，前 150 行）：")
     print("-" * 70)
@@ -185,6 +207,32 @@ def main() -> int:
     print("   - 确认为误报（hook 规则未覆盖的允许差异）→ git commit --no-verify")
     print("     ⚠️  使用 --no-verify 后请在 wiki/process/dual-tool-sync.md 补充新规则")
     print("=" * 70)
+
+
+def main() -> int:
+    if not version_check_passed():
+        return 1
+
+    staged = staged_rule_docs()
+    if staged is None:  # git 没跑成，失败关闭
+        return 1
+    if not staged:
+        return 0  # 不涉及，放行
+    if not check_rule_docs_pair():
+        return 1
+
+    claude_norm = normalize(Path("CLAUDE.md").read_text(), is_agents=False)
+    agents_norm = normalize(Path("AGENTS.md").read_text(), is_agents=True)
+    if claude_norm == agents_norm:
+        return 0  # 同步，放行
+
+    print_desync_report(list(difflib.unified_diff(
+        claude_norm.split("\n"),
+        agents_norm.split("\n"),
+        fromfile="CLAUDE.md (normalized)",
+        tofile="AGENTS.md (normalized)",
+        lineterm="",
+    )))
     return 1
 
 
