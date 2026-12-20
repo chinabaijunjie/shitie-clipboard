@@ -4,9 +4,12 @@
  * 展示按内容类型分类的卡片统计 + 总条数 + 磁盘占用,
  * 提供「清除所有历史」按钮(二次确认)。
  *
+ * 清除失败时面板内显示错误红字(不静默吞错),确认状态下按 Esc 取消;
+ * 确认按钮写明置顶条数也会一起清除(含 N 条置顶)。
+ *
  * 纯展示 + 事件转发:数据来自 useStorageStats,清除后自动刷新。
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { FileText, Image as ImageIcon, Link2, FileCode, Layers, Type, Trash2, type LucideIcon } from 'lucide-react'
 
 import { cn } from '@lib/utils'
@@ -17,6 +20,8 @@ interface StorageStatsPanelProps {
   byKind: StorageByKind
   storageBytes: number
   loading: boolean
+  /** 置顶条数(确认文字写明「含 N 条置顶」——置顶的也会一起清除) */
+  pinned: number
   onClear: () => Promise<void>
 }
 
@@ -59,20 +64,37 @@ export function StorageStatsPanel({
   byKind,
   storageBytes,
   loading,
+  pinned,
   onClear,
 }: StorageStatsPanelProps) {
   const [confirming, setConfirming] = useState(false)
   const [clearing, setClearing] = useState(false)
+  const [clearError, setClearError] = useState<string | null>(null)
 
   const handleClear = async () => {
     setClearing(true)
     try {
       await onClear()
+      setClearError(null)
+    } catch (e) {
+      console.error('[StorageStatsPanel] 清除历史失败:', e)
+      setClearError(`清除失败:${e instanceof Error ? e.message : String(e)}`)
     } finally {
       setClearing(false)
       setConfirming(false)
     }
   }
+
+  // 确认状态下按 Esc 取消;清除进行中不响应(与「取消」按钮清除中禁用一致)。
+  // 退出确认或组件卸载时移除监听。
+  useEffect(() => {
+    if (!confirming || clearing) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfirming(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [confirming, clearing])
 
   return (
     <div className="px-3.5 pb-2">
@@ -105,9 +127,18 @@ export function StorageStatsPanel({
 
       {/* 清除历史按钮 */}
       <div className="mt-3">
+        {/* 清除失败提示:面板内一行红字(底栏归 SettingsPanel 的保存提示) */}
+        {clearError && (
+          <p role="alert" className="mb-1.5 text-[10px] text-destructive">
+            {clearError}
+          </p>
+        )}
         {!confirming ? (
           <button
-            onClick={() => setConfirming(true)}
+            onClick={() => {
+              setClearError(null)
+              setConfirming(true)
+            }}
             disabled={loading || total === 0}
             className="flex w-full items-center justify-center gap-1 rounded-card-small border border-divider py-1.5 text-[11px] text-destructive transition-colors duration-fast hover:bg-destructive/10 disabled:opacity-40"
           >
@@ -121,7 +152,11 @@ export function StorageStatsPanel({
               disabled={clearing}
               className="flex-1 rounded-card-small bg-destructive py-1.5 text-[11px] text-destructive-foreground transition-opacity duration-fast disabled:opacity-50"
             >
-              {clearing ? '清除中…' : '确定清除?不可撤销'}
+              {clearing
+                ? '清除中…'
+                : pinned > 0
+                  ? `确定清除?不可撤销(含 ${pinned} 条置顶)`
+                  : '确定清除?不可撤销'}
             </button>
             <button
               onClick={() => setConfirming(false)}

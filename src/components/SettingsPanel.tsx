@@ -317,6 +317,7 @@ export function SettingsPanel({ settings, onUpdate, onBack }: SettingsPanelProps
             text: 0, rich: 0, image: 0, file: 0, mixed: 0, link: 0, markdown: 0,
           }}
           storageBytes={stats?.storageBytes ?? 0}
+          pinned={stats?.pinned ?? 0}
           loading={statsLoading}
           onClear={clearAll}
         />
