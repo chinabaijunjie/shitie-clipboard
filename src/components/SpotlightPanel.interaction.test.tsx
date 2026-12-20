@@ -6,7 +6,8 @@
  *   不 mock 组件与 hook——要钉的「置顶后重排」「搜索时筛选不生效」都在真 hook 里。
  * - 只替换通信层三处 mock:
  *   · @core/api 的 call → 本文件内的假后端(内存列表 + 按命令名分发,全部调用记录进 calls)
- *   · @tauri-apps/api/event 的 listen → 永不回调(本组用例不测实时 added 事件)
+ *   · @tauri-apps/api/event 的 listen → 捕获回调(WP-2 N4 经 act 手动触发 added;其余用例不触发,
+ *     等价于原来的永不回调)
  *   · @tauri-apps/api/core 的 convertFileSrc → 照 ClipboardList.test.tsx 的做法
  * - 假后端口径对齐真实后端:list_items 按 kinds 过滤(subtype: 前缀比 contentSubtype,
  *   其余比 contentKind,同 useClipboardItems.ts 的 added 事件过滤);search_items 忽略 kinds
@@ -16,10 +17,10 @@
  * 「选中哪条」的观察口:选中行 li 带 text-primary(ClipboardList.tsx),行带 data-index,
  * 内容 span 带 title=条目标题。统一走 selectedRowIndex / selectedRowTitle 辅助函数。
  *
- * 行为背景:挂载时列表还没加载(items 为空),「选中索引边界保护」effect(SpotlightPanel.tsx:126-130)
- * 会把 selectedIndex 置为 -1,列表加载完成后也不会自动回到 0——所以加载完成后没有任何选中行,
- * 右侧预览区保持空态。无选中(-1)时回车 / ⌫ / Delete / P 取不到条目全部空转;
- * 第一次 ↓ 从 -1 落到 0(选中第一条)。
+ * 行为背景(WP-2 起):选中状态是「条目 id」selectedId(null = 从未选中),下标由 id 现算。
+ * 全新呼出后保持无选中(现状定案)——加载完成后没有任何选中行,右侧预览区保持空态。
+ * 无选中(null)时回车 / ⌫ / Delete / P 取不到条目全部空转;
+ * 第一次 ↓ 落到第 0 条(选中第一条)。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
@@ -59,7 +60,9 @@ const fakeBackend = vi.hoisted(() => {
     calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }>
     /** 测试塞进来的「下一次 delete_item 的拒绝错误」;null = 正常删除。用完即清空(hoisted 工厂里拿不到导入,错误对象由测试用真实 InvokeError 构造后塞入) */
     nextDeleteError: unknown
-  } = { items: [], calls: [], nextDeleteError: null }
+    /** WP-2:捕获 listen 注册的 added 回调(N4 用 act 手动触发后端 emit);null = 未注册/已注销 */
+    listenCallback: ((event: { payload: unknown }) => void) | null
+  } = { items: [], calls: [], nextDeleteError: null, listenCallback: null }
 
   /** list_items 的 kinds 口径(照 useClipboardItems.ts:239-244 的过滤实现) */
   function matchesKinds(item: Item, kinds: string[]): boolean {
@@ -135,8 +138,15 @@ const fakeBackend = vi.hoisted(() => {
   return { state, handle }
 })
 
+// WP-2 改动:listen 从「永不回调」改为捕获回调,供 N4 用例经 act 手动触发 added 事件
+// (照 useClipboardItems.test.ts 的做法);其余用例不触发,行为与原来的永不回调等价。
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn(async () => () => {}),
+  listen: vi.fn(async (_event: string, cb: (event: { payload: unknown }) => void) => {
+    fakeBackend.state.listenCallback = cb
+    return () => {
+      fakeBackend.state.listenCallback = null
+    }
+  }),
 }))
 
 // WP-1 改动:保留 @core/api 的真实导出(InvokeError / InvokeErrorCode 等),只替换 call——
@@ -228,6 +238,7 @@ beforeEach(() => {
   fakeBackend.state.items = threeTextItems()
   fakeBackend.state.calls = []
   fakeBackend.state.nextDeleteError = null
+  fakeBackend.state.listenCallback = null
 })
 
 // ClipboardList 选中变化时会调 scrollIntoView(ClipboardList.tsx:55);happy-dom 已实现该方法,无需打桩。
@@ -238,8 +249,8 @@ beforeEach(() => {
 
 describe('SpotlightPanel 键盘交互(真实组件 + 假后端,钉住现状)', () => {
   // 钉住当前行为(体检 #1),现状,保持——给 TODO「全新启动无选中项」定案
-  // 挂载时 items 为空,边界保护 effect 把 selectedIndex 置成 -1,加载完成后不会回到 0。
-  it('列表加载完成后没有任何选中行(selectedIndex 被挂载边界效应置为 -1,预览区空态)', async () => {
+  // 从未选中(selectedId = null)时下标现算为 -1,加载完成后也不会自动选中。
+  it('列表加载完成后没有任何选中行(selectedId 为 null,预览区空态)', async () => {
     await renderLoadedPanel()
     expect(selectedRowIndex()).toBe(-1)
     expect(selectedRowTitle()).toBeNull()
@@ -369,8 +380,8 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端,钉住现状)', (
     expect(selectedRowTitle()).toBe('第一条')
   })
 
-  // 钉住当前行为(⌫ / Delete 删除),WP-1 前端轮会拦置顶条、WP-2 会改选中跟随
-  // 无选中(-1)时取不到条目早退,删除键空转;选中后删除 selectedIndex 不动 → 选中的是「原来的下一条」
+  // 钉住当前行为(⌫ / Delete 删除),WP-1 前端轮拦置顶条、WP-2 起删除后选中「删除前下面那条」
+  // 无选中(null)时取不到条目早退,删除键空转;删第 0 条时邻居恰是原下一条 → 本例结论不变
   it('⌫ 与 Delete:无选中空转;选中后都调 delete_item({id}),列表少一条,选中保持同下标(落到原下一条)', async () => {
     const user = userEvent.setup()
 
@@ -408,36 +419,41 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端,钉住现状)', (
     expect(selectedRowTitle()).toBe('第二条')
   })
 
-  // 钉住当前行为(体检 I3:置顶后 selectedIndex 不动 → 选中串条),WP-2 会改写
+  // 新行为(WP-2,改写自体检 I3 现状例):置顶重排后选中的还是同一条
   // 夹具 [id1,id2,id3] 全未置顶,选中下标 1 = id2;按 p → toggle_pin {id:2} → 重排 [id2,id1,id3],
-  // selectedIndex 仍为 1 → 选中落在 id1(第一条),紧接着的 P 置顶的是 id1。
-  it('非聚焦 P 与 Shift+P 调 toggle_pin({id});置顶重排后选中串到别的条目', async () => {
+  // 选中 id2 跟着条目走 → 落到第 0 行;紧接着按 Shift+P,toggle_pin 收到的仍是 id2(取消的是它),
+  // 取消后重排回 [id1,id2,id3],选中的仍是 id2(回到第 1 行)。
+  it('非聚焦 P 与 Shift+P 调 toggle_pin({id});置顶后选中的还是同一条,再按 P 取消的也是它', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
     await settleMountDebounce()
     fakeBackend.state.calls = []
 
-    // 选中下标 1(第二条):从无选中 -1 起按两次 ↓(-1 → 0 → 1)
+    // 选中下标 1(第二条):从无选中 null 起按两次 ↓(null → 0 → 1)
     await user.keyboard('{ArrowDown}')
     await user.keyboard('{ArrowDown}')
     expect(selectedRowTitle()).toBe('第二条')
 
-    // P → toggle_pin({id:2});该条跳到第 0 行,selectedIndex 仍为 1 → 选中变成重排后下标 1 的「第一条」
+    // P → toggle_pin({id:2});该条跳到第 0 行,选中跟随 id2 → 还是「第二条」(第 0 行)
     await user.keyboard('p')
     await waitFor(() => expect(callsOf('toggle_pin')).toHaveLength(1))
     expect(callsOf('toggle_pin')[0]?.args).toEqual({ id: 2 })
-    await waitFor(() => expect(selectedRowTitle()).toBe('第一条'))
-    // 预览区显示的也是 id1 的标题(列表行 + 预览各一次)
-    expect(screen.getAllByText('第一条')).toHaveLength(2)
+    await waitFor(() => expect(selectedRowIndex()).toBe(0))
+    expect(selectedRowTitle()).toBe('第二条')
+    // 选中行 + 右侧预览都是 id2 的标题(列表行 + 预览各一次)
+    expect(screen.getAllByText('第二条')).toHaveLength(2)
     const firstRowTitle = document
       .querySelector('li[data-index="0"] span[title]')
       ?.getAttribute('title')
     expect(firstRowTitle).toBe('第二条') // 被置顶的条跳到了列表顶部
 
-    // Shift+P → toggle_pin 收到的是此刻选中的 id(重排后下标 1 = 原第 0 条「第一条」)
+    // Shift+P → toggle_pin 收到的仍是同一个 id(取消的是 id2,不是滑过来的别的条目)
     await user.keyboard('P')
     await waitFor(() => expect(callsOf('toggle_pin')).toHaveLength(2))
-    expect(callsOf('toggle_pin')[1]?.args).toEqual({ id: 1 })
+    expect(callsOf('toggle_pin')[1]?.args).toEqual({ id: 2 })
+    // 取消置顶后重排回 [id1,id2,id3],选中的仍是 id2(第 1 行)
+    await waitFor(() => expect(selectedRowIndex()).toBe(1))
+    expect(selectedRowTitle()).toBe('第二条')
   })
 
   // 钉住当前行为(体检 I7:搜索不接收类型筛选),WP-7 会改写
@@ -481,7 +497,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端,钉住现状)', (
 
 /** WP-1 夹具:一条置顶 + 两条未置顶。
  *  置顶甲的 lastCopiedAt 最小 → 按 P 取消置顶后按 lastCopiedAt 重排为 [普通乙, 普通丙, 置顶甲],
- *  顺序确定(选中串条是 I3 现状,WP-2 才修,所以用例里取消置顶后要用方向键重新走到它)。 */
+ *  顺序确定(WP-2 起选中跟随条目,取消置顶后选中自动落到最后的置顶甲)。 */
 function pinnedPlusTwo(): ClipboardItem[] {
   return [
     makeItem(1, '置顶甲', { pinned: true, pinnedAt: 1728800001000, lastCopiedAt: 1728800000100 }),
@@ -556,10 +572,9 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
     expect(document.querySelectorAll('li[data-index]')).toHaveLength(3)
   })
 
-  // 新行为(WP-1 前端轮):置顶不是死刑——按 P 取消置顶后同一行可以正常删
-  // 现状提醒(体检 I3,WP-2 才修):按 P 后选中会串到重排后同下标的别的条目,
-  // 所以取消置顶后要用方向键重新走到目标行再删(夹具 lastCopiedAt 已让重排顺序确定)。
-  it('置顶条目按 P 取消置顶、方向键重新走到它、再按 ⌫:delete_item 收到它的 id,列表少一行', async () => {
+  // 新行为(WP-2,改写自 WP-1 例):置顶不是死刑——按 P 取消置顶后选中的仍是它(现在排到最后),
+  // 直接按 ⌫ 就能删,delete_item 收到它的 id(不再需要方向键重新走到它)。
+  it('置顶条目按 P 取消置顶后选中仍是它(排到最后),直接按 ⌫:delete_item 收到它的 id,列表少一行', async () => {
     const user = userEvent.setup()
     fakeBackend.state.items = pinnedPlusTwo()
     await renderLoadedPanel()
@@ -570,18 +585,13 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
     await user.keyboard('{ArrowDown}')
     expect(selectedRowTitle()).toBe('置顶甲')
 
-    // P → toggle_pin 取消置顶;重排为 [普通乙, 普通丙, 置顶甲],selectedIndex 不动 → 选中串到「普通乙」(I3 现状)
+    // P → toggle_pin 取消置顶;重排为 [普通乙, 普通丙, 置顶甲],选中跟随 id1 → 仍是「置顶甲」(第 2 行)
     await user.keyboard('p')
     await waitFor(() => expect(callsOf('toggle_pin')).toHaveLength(1))
-    await waitFor(() => expect(selectedRowTitle()).toBe('普通乙'))
-
-    // 方向键重新走到置顶甲:当前下标 0 → ↓ → 1(普通丙)→ ↓ → 2(置顶甲)
-    await user.keyboard('{ArrowDown}')
-    expect(selectedRowTitle()).toBe('普通丙')
-    await user.keyboard('{ArrowDown}')
+    await waitFor(() => expect(selectedRowIndex()).toBe(2))
     expect(selectedRowTitle()).toBe('置顶甲')
 
-    // 此时它是未置顶条目 → 正常删除
+    // 它已是未置顶条目 → 直接 ⌫ 正常删除,删的就是它自己
     await user.keyboard('{Backspace}')
     await waitFor(() => expect(callsOf('delete_item')).toHaveLength(1))
     expect(callsOf('delete_item')[0]?.args).toEqual({ id: 1 })
@@ -604,5 +614,185 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
     // 存量行为保持:后端 message 原样拼进「删除失败:」
     expect(screen.getByText('删除失败:后端炸了')).toBeInTheDocument()
     expect(screen.queryByText('置顶条目不能删除，先按 P 取消置顶')).toBeNull()
+  })
+})
+
+// ============================================================
+// WP-2 新增:选中状态从「下标」改成「条目 id」后的选中跟随规则
+// 删除→选邻居(最后一条→上面那条,删空→无选中);列表整体换掉→id 在则不动,不在且非空则落第 0 条;
+// 点筛选标签→保持「落第 0 条」旧口径(按当前列表第 0 条的 id)
+// ============================================================
+
+describe('SpotlightPanel 选中跟随(WP-2:选中状态为条目 id)', () => {
+  // 新行为(WP-2)N1:删中间条 → 选中删除前它下面那条(补到同一下标);变异①去掉选邻居 → 落第 0 条,本例红。
+  it('选中第 2 条按 ⌫:删的是它,选中的是删除前它下面的第 3 条', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    await user.keyboard('{ArrowDown}')
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('第二条')
+
+    await user.keyboard('{Backspace}')
+    await waitFor(() => expect(callsOf('delete_item')).toHaveLength(1))
+    expect(callsOf('delete_item')[0]?.args).toEqual({ id: 2 })
+    expect(document.querySelectorAll('li[data-index]')).toHaveLength(2)
+    expect(selectedRowIndex()).toBe(1)
+    expect(selectedRowTitle()).toBe('第三条')
+  })
+
+  // 新行为(WP-2)N2:删最后一条 → 选中它上面那条(新的最后一条);旧实现「下标越界回落第 0 条」必红。
+  it('选中最后一条按 ⌫:选中的是新的最后一条(原倒数第二条),不跳回第 0 条', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    await user.keyboard('{ArrowDown}')
+    await user.keyboard('{ArrowDown}')
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('第三条')
+
+    await user.keyboard('{Backspace}')
+    await waitFor(() => expect(callsOf('delete_item')).toHaveLength(1))
+    expect(callsOf('delete_item')[0]?.args).toEqual({ id: 3 })
+    expect(document.querySelectorAll('li[data-index]')).toHaveLength(2)
+    expect(selectedRowIndex()).toBe(1)
+    expect(selectedRowTitle()).toBe('第二条')
+  })
+
+  // 新行为(WP-2)N3:唯一条目被删 → 选中置回 null,没有选中行,预览区空态
+  it('只有一条、选中后按 ⌫:列表删空,没有选中行,预览区空态', async () => {
+    const user = userEvent.setup()
+    fakeBackend.state.items = [makeItem(7, '独苗', { lastCopiedAt: 1728800000300 })]
+    await renderLoadedPanel(1)
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('独苗')
+
+    await user.keyboard('{Backspace}')
+    await waitFor(() => expect(callsOf('delete_item')).toHaveLength(1))
+    await waitFor(() => expect(selectedRowIndex()).toBe(-1))
+    expect(document.querySelectorAll('li[data-index]')).toHaveLength(0)
+    expect(selectedRowTitle()).toBeNull()
+    expect(screen.getByText('选择一条记录')).toBeInTheDocument()
+  })
+
+  // 新行为(WP-2)N4:来了新条目(listen 捕获回调后 act 手动触发)→ 新条目插到顶部,选中仍是原条目(下移一行)。
+  it('选中第一条后后端推来新条目:新条目插到顶部,选中的仍是原条目(下移到第 1 行)', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('第一条')
+
+    act(() => {
+      fakeBackend.state.listenCallback?.({
+        payload: makeItem(9, '新来条目', { lastCopiedAt: 1728800000900 }),
+      })
+    })
+    await waitFor(() => expect(document.querySelectorAll('li[data-index]')).toHaveLength(4))
+    expect(screen.getByText('新来条目', { selector: 'li span' })).toBeInTheDocument()
+    expect(selectedRowIndex()).toBe(1)
+    expect(selectedRowTitle()).toBe('第一条')
+  })
+
+  // 新行为(WP-2)N5:搜索结果里没有选中条目 → 选中落到结果第 0 条(既定口径)。
+  // 夹具 [苹果手机, 安卓手机, 苹果平板]:选中安卓手机,查「苹果」只命中另两条 → 落到结果第 0 条「苹果手机」。
+  it('选中的条目不在搜索结果里:选中落到结果第 0 条', async () => {
+    const user = userEvent.setup()
+    fakeBackend.state.items = [
+      makeItem(1, '苹果手机', { lastCopiedAt: 1728800000300 }),
+      makeItem(2, '安卓手机', { lastCopiedAt: 1728800000200 }),
+      makeItem(3, '苹果平板', { lastCopiedAt: 1728800000100 }),
+    ]
+    await renderLoadedPanel()
+    await settleMountDebounce()
+
+    await user.keyboard('{ArrowDown}')
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('安卓手机')
+
+    await user.click(getSearchInput())
+    await user.keyboard('苹果')
+    await screen.findByText('已加载全部 2 条')
+    expect(selectedRowIndex()).toBe(0)
+    expect(selectedRowTitle()).toBe('苹果手机')
+  })
+
+  // 新行为(WP-2)N6:搜索结果里仍有选中条目 → 还是选中它;选中苹果平板,查「苹果」→ 它仍在,新下标 1。
+  it('选中的条目仍在搜索结果里:选中保持它(下标从 2 变 1)', async () => {
+    const user = userEvent.setup()
+    fakeBackend.state.items = [
+      makeItem(1, '苹果手机', { lastCopiedAt: 1728800000300 }),
+      makeItem(2, '安卓手机', { lastCopiedAt: 1728800000200 }),
+      makeItem(3, '苹果平板', { lastCopiedAt: 1728800000100 }),
+    ]
+    await renderLoadedPanel()
+    await settleMountDebounce()
+
+    await user.keyboard('{ArrowDown}')
+    await user.keyboard('{ArrowDown}')
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('苹果平板')
+
+    await user.click(getSearchInput())
+    await user.keyboard('苹果')
+    await screen.findByText('已加载全部 2 条')
+    expect(selectedRowIndex()).toBe(1)
+    expect(selectedRowTitle()).toBe('苹果平板')
+  })
+
+  // 新行为(WP-2)N7:点筛选标签三段。夹具 [文字甲(text), 图片乙(image), 文字丙(text)],
+  // 筛选口径与真实后端一致(kinds 过滤)。每段独立渲染,互不共享 kindFilter。
+  it('点筛选标签:选中条目能通过筛选则保持;通不过或从未选中则落筛选结果第 0 条', async () => {
+    const user = userEvent.setup()
+    const mixedKinds = () => [
+      makeItem(1, '文字甲', { lastCopiedAt: 1728800000300 }),
+      makeItem(2, '图片乙', { lastCopiedAt: 1728800000200, contentKind: 'image' }),
+      makeItem(3, '文字丙', { lastCopiedAt: 1728800000100 }),
+    ]
+
+    // ── 段1:选中的文字甲能通过「文字」筛选 → 仍是它 ──
+    fakeBackend.state.items = mixedKinds()
+    const s1 = await renderLoadedPanel()
+    await settleMountDebounce()
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('文字甲')
+    await user.click(screen.getByRole('button', { name: '文字' }))
+    await screen.findByText('已加载全部 2 条')
+    expect(selectedRowIndex()).toBe(0)
+    expect(selectedRowTitle()).toBe('文字甲')
+    s1.unmount()
+
+    // ── 段2:选中的文字丙通不过「图片」筛选 → 落到筛选结果第 0 条(图片乙) ──
+    fakeBackend.state.items = mixedKinds()
+    const s2 = await renderLoadedPanel()
+    await settleMountDebounce()
+    await user.keyboard('{ArrowDown}')
+    await user.keyboard('{ArrowDown}')
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('文字丙')
+    await user.click(screen.getByRole('button', { name: '图片' }))
+    await screen.findByText('已加载全部 1 条')
+    expect(selectedRowIndex()).toBe(0)
+    expect(selectedRowTitle()).toBe('图片乙')
+    s2.unmount()
+
+    // ── 段3:从未选中时点「图片」→ 选中筛选结果第 0 条 ──
+    fakeBackend.state.items = mixedKinds()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    expect(selectedRowIndex()).toBe(-1)
+    await user.click(screen.getByRole('button', { name: '图片' }))
+    await screen.findByText('已加载全部 1 条')
+    expect(selectedRowIndex()).toBe(0)
+    expect(selectedRowTitle()).toBe('图片乙')
   })
 })

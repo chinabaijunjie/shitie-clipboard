@@ -72,15 +72,19 @@ interface SpotlightPanelProps {
 
 export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
   const { items, loading, error, total, hasMore, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, moveToFront, togglePin } = useClipboardItems()
-  const [selectedIndex, setSelectedIndex] = useState(0)
+  // 选中状态只存「条目 id」(WP-2 体检 I3):列表重排(置顶/回填前置/新条目插入/删除)时,
+  // 选中的自然是同一条;null = 从未选中。
+  const [selectedId, setSelectedId] = useState<number | null>(null)
   const [probe, setProbe] = useState<ProbeStatus>('checking')
   const [actionError, setActionError] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const listScrollRef = useRef<HTMLDivElement>(null)
   const [searchText, setSearchText] = useState('')
 
+  // 下标由 id 现算(每个渲染):选中 id 不在列表里 → -1(无选中行)。右侧预览、ClipboardList 都用它。
+  const selectedIndex = selectedId === null ? -1 : items.findIndex((it) => it.id === selectedId)
   // 右侧预览区:当前选中条目 + 应展示文本(title 被截断的超长条目自动拉全文)
-  const selectedItem = items[selectedIndex] ?? null
+  const selectedItem = selectedIndex >= 0 ? (items[selectedIndex] ?? null) : null
   const fullText = useItemFullText(selectedItem)
 
   // 列表滚动触底(距底 < 200px)→ 加载下一页
@@ -133,17 +137,21 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     return () => window.clearTimeout(handle)
   }, [searchText, search])
 
-  // 选中索引边界保护:items 变化时不能越界
+  // 列表被整体换掉之后(搜索/筛选/清除搜索/重新加载)的选中回落(WP-2):
+  // 选中的 id 还在新列表 → 不动;不在且列表非空 → 落到新列表第 0 条;列表为空 → id 原样留着
+  // (此刻没有选中行,等列表回来再按本规则判)。null(从未选中)不受影响。
+  // 删除不走这里:删除的选中跟随由 handleDelete 在删除前取好的邻居负责。
   useEffect(() => {
-    if (selectedIndex >= items.length) {
-      setSelectedIndex(items.length > 0 ? 0 : -1)
-    }
-  }, [items.length, selectedIndex])
+    if (selectedId === null) return
+    if (selectedIndex >= 0) return
+    if (items.length === 0) return
+    setSelectedId(items[0].id)
+  }, [items, selectedId, selectedIndex])
 
-  // 回填选中条目
+  // 回填选中条目(WP-2:按 id 找条目,取不到早退)
   const handleCopyBack = useCallback(
-    async (index: number) => {
-      const item = items[index]
+    async (id: number) => {
+      const item = items.find((it) => it.id === id)
       if (!item) return
       try {
         await call<string>('copy_back', { id: item.id })
@@ -163,9 +171,10 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     [items, showActionError, moveToFront, searchText],
   )
 
-  // 删除选中条目
+  // 删除选中条目(WP-2:按 id 找条目;删除成功后选中「删除前紧挨在它下面的那条」)
   const handleDelete = useCallback(
-    async (index: number) => {
+    async (id: number) => {
+      const index = items.findIndex((it) => it.id === id)
       const item = items[index]
       if (!item) return
       // 置顶条目不允许删除(体检 I2):前端预判拦截,不发请求
@@ -173,8 +182,12 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
         showActionError(PINNED_DELETE_HINT)
         return
       }
+      // 邻居要在调 deleteItem 之前从列表里取好:优先它下面那条;
+      // 它是最后一条 → 取它上面那条;删空了 → null。删除失败(含置顶拦截)时选中不动。
+      const neighborId = items[index + 1]?.id ?? (index > 0 ? (items[index - 1]?.id ?? null) : null)
       try {
         await deleteItem(item.id)
+        setSelectedId(neighborId)
       } catch (e) {
         console.error('[delete] 失败:', e)
         // 后端兜底:存储层仍拦下置顶删除(ITEM_PINNED)→ 与预判同一句人话
@@ -188,10 +201,10 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     [items, deleteItem, showActionError],
   )
 
-  // 切换置顶选中条目
+  // 切换置顶选中条目(WP-2:按 id 找条目)
   const handleTogglePin = useCallback(
-    async (index: number) => {
-      const item = items[index]
+    async (id: number) => {
+      const item = items.find((it) => it.id === id)
       if (!item) return
       try {
         await togglePin(item.id)
@@ -233,7 +246,8 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
         case 'ArrowUp':
           if (items.length === 0) return
           e.preventDefault()
-          setSelectedIndex((i) => nextIndex(i, -1, items.length))
+          // WP-2:算法不变,落点改成「下标对应条目的 id」
+          setSelectedId(items[nextIndex(selectedIndex, -1, items.length)]?.id ?? null)
           break
         case 'ArrowDown':
           if (items.length === 0) return
@@ -241,7 +255,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
           {
             // CR 修复:loadMore 副作用移出 setState updater(updater 需纯函数,StrictMode 下会双调)
             const next = nextIndex(selectedIndex, 1, items.length)
-            setSelectedIndex(next)
+            setSelectedId(items[next]?.id ?? null)
             // 接近已加载尾部(剩 3 条内)→ 预加载下一页,保证连续导航不断档
             if (hasMore && next >= items.length - 3) void loadMore()
           }
@@ -249,25 +263,25 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
         case 'Enter':
           if (items.length === 0) return
           e.preventDefault()
-          void handleCopyBack(selectedIndex)
+          if (selectedItem) void handleCopyBack(selectedItem.id)
           break
         case 'Backspace':
         case 'Delete':
           if (items.length === 0) return
           e.preventDefault()
-          void handleDelete(selectedIndex)
+          if (selectedItem) void handleDelete(selectedItem.id)
           break
         case 'p':
         case 'P':
           if (items.length === 0) return
           e.preventDefault()
-          void handleTogglePin(selectedIndex)
+          if (selectedItem) void handleTogglePin(selectedItem.id)
           break
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [items.length, selectedIndex, handleCopyBack, handleDelete, handleTogglePin, hasMore, loadMore])
+  }, [items, items.length, selectedIndex, selectedItem, handleCopyBack, handleDelete, handleTogglePin, hasMore, loadMore])
 
   return (
     <div
@@ -350,7 +364,9 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
                         ? kindFilter.filter((k) => k !== tag.filter)
                         : [...kindFilter, tag.filter]
                       setKindFilter(next)
-                      setSelectedIndex(0)
+                      // WP-2:保持「选中第 0 条」口径,但存的是当前列表第 0 条的 id
+                      // (筛选结果出来后若它不在结果里,由回落规则自然落到结果的第 0 条)
+                      setSelectedId(items[0]?.id ?? null)
                     }}
                     className={cn(
                       'flex shrink-0 items-center gap-1 rounded-card-small px-2 py-0.5 text-[10px] font-medium',
@@ -382,8 +398,12 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
               <ClipboardList
                 items={items}
                 selectedIndex={selectedIndex}
-                onSelect={setSelectedIndex}
-                onCopyBack={(index) => void handleCopyBack(index)}
+                /* ClipboardList 的下标接口不变(WP-2):这里把下标翻成条目 id 再交给 handler */
+                onSelect={(index) => setSelectedId(items[index]?.id ?? null)}
+                onCopyBack={(index) => {
+                  const id = items[index]?.id
+                  if (id !== undefined) void handleCopyBack(id)
+                }}
               />
             )}
             {/* 触底加载指示:加载中 / 已全部加载(total 仅在非空时有意义) */}
