@@ -8,6 +8,9 @@
  *
  * mock 策略:vi.mock '@tauri-apps/api/core' 的 invoke 函数。
  */
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import process from 'node:process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { call, InvokeError, InvokeErrorCode } from './invoke'
@@ -91,5 +94,110 @@ describe('InvokeError', () => {
   it('未知 code(两端失同步)→ 归为 UNKNOWN', () => {
     const err = new InvokeError('SOME_NEW_CODE_NOT_IN_ENUM', 'boom')
     expect(err.code).toBe(InvokeErrorCode.UNKNOWN)
+  })
+
+  it('ITEM_PINNED → 保留原 code(不被归成 UNKNOWN)', () => {
+    expect(new InvokeError('ITEM_PINNED', 'x').code).toBe('ITEM_PINNED')
+  })
+})
+
+// ============================================================
+// 错误码两端镜像锁(Rust error.rs codes ↔ InvokeErrorCode)
+// ============================================================
+
+// vitest 跑测试时的 cwd 是工程根(vitest.config.ts 所在处)。不用 import.meta.url,
+// 理由同 src/test/dual-tool-sync.test.ts:23-25(happy-dom 环境下它不是 file: 协议)
+const PROJECT_ROOT = process.cwd()
+
+/** 从 Rust error.rs 源码抽取 codes 模块的错误码(name → value)。名字与值不一致直接抛错。 */
+function extractRustErrorCodes(source: string): Record<string, string> {
+  const codes: Record<string, string> = {}
+  const re = /pub const ([A-Z0-9_]+): &str = "([^"]+)";/g
+  for (const m of source.matchAll(re)) {
+    const name = m[1]
+    const value = m[2]
+    if (name !== value) {
+      throw new Error(`Rust 错误码名字与值不一致: ${name} != ${value}`)
+    }
+    codes[name] = value
+  }
+  return codes
+}
+
+/** 从 invoke.ts 源码抽取 InvokeErrorCode 对象的错误码(name → value)。 */
+function extractTsErrorCodes(source: string): Record<string, string> {
+  const codes: Record<string, string> = {}
+  const re = /^ {2}([A-Z0-9_]+): '([^']+)',$/gm
+  for (const m of source.matchAll(re)) {
+    codes[m[1]] = m[2]
+  }
+  return codes
+}
+
+/** 比对两端错误码集合。返回 null = 相等;否则返回中文差异描述。 */
+function diffErrorCodes(rust: Record<string, string>, ts: Record<string, string>): string | null {
+  const rustKeys = Object.keys(rust).sort()
+  const tsKeys = Object.keys(ts).sort()
+  const onlyRust = rustKeys.filter((k) => !(k in ts))
+  const onlyTs = tsKeys.filter((k) => !(k in rust))
+  const valueDiff = rustKeys.filter((k) => k in ts && rust[k] !== ts[k])
+  if (onlyRust.length === 0 && onlyTs.length === 0 && valueDiff.length === 0) return null
+  const parts: string[] = []
+  if (onlyRust.length > 0) parts.push(`Rust 独有: ${onlyRust.join(', ')}`)
+  if (onlyTs.length > 0) parts.push(`TS 独有: ${onlyTs.join(', ')}`)
+  if (valueDiff.length > 0) parts.push(`值不一致: ${valueDiff.join(', ')}`)
+  return parts.join('; ')
+}
+
+describe('错误码两端镜像锁(error.rs codes ↔ InvokeErrorCode)', () => {
+  it('两端错误码集合相等(防空转:两端各 ≥9 个,必含 NOT_FOUND 与 ITEM_PINNED)', () => {
+    const rustSource = readFileSync(path.join(PROJECT_ROOT, 'src-tauri/src/error.rs'), 'utf-8')
+    const tsSource = readFileSync(path.join(PROJECT_ROOT, 'src/core/api/invoke.ts'), 'utf-8')
+    const rust = extractRustErrorCodes(rustSource)
+    const ts = extractTsErrorCodes(tsSource)
+
+    // 防空转:任一端抽不到码(空集合)时这里直接 fail,不许「空 == 空」蒙混
+    expect(Object.keys(rust).length).toBeGreaterThanOrEqual(9)
+    expect(rust['NOT_FOUND']).toBe('NOT_FOUND')
+    expect(rust['ITEM_PINNED']).toBe('ITEM_PINNED')
+    expect(Object.keys(ts).length).toBeGreaterThanOrEqual(9)
+    expect(ts['NOT_FOUND']).toBe('NOT_FOUND')
+    expect(ts['ITEM_PINNED']).toBe('ITEM_PINNED')
+
+    expect(diffErrorCodes(rust, ts)).toBeNull()
+  })
+
+  it('镜像正例自检(内存变异):一致→相等 / 少码多码→不相等 / Rust 名值不符→抽取报错', () => {
+    const rustFixture = [
+      'pub mod codes {',
+      '    /// doc',
+      '    pub const ALPHA: &str = "ALPHA";',
+      '    pub const BETA: &str = "BETA";',
+      '    pub const GAMMA: &str = "GAMMA";',
+      '}',
+    ].join('\n')
+    const tsFixture = [
+      'export const InvokeErrorCode = {',
+      "  ALPHA: 'ALPHA',",
+      "  BETA: 'BETA',",
+      "  GAMMA: 'GAMMA',",
+      '} as const',
+    ].join('\n')
+
+    // 完整一致 → 相等
+    expect(diffErrorCodes(extractRustErrorCodes(rustFixture), extractTsErrorCodes(tsFixture))).toBeNull()
+    // TS 少一个码 → 不相等
+    const missing = tsFixture.replace("  BETA: 'BETA',\n", '')
+    expect(diffErrorCodes(extractRustErrorCodes(rustFixture), extractTsErrorCodes(missing))).toMatch(
+      /Rust 独有: BETA/,
+    )
+    // TS 多一个码 → 不相等
+    const extra = tsFixture.replace("  GAMMA: 'GAMMA',", "  GAMMA: 'GAMMA',\n  DELTA: 'DELTA',")
+    expect(diffErrorCodes(extractRustErrorCodes(rustFixture), extractTsErrorCodes(extra))).toMatch(
+      /TS 独有: DELTA/,
+    )
+    // Rust 名字与值不一致 → 抽取直接报错
+    const bad = rustFixture.replace('pub const BETA: &str = "BETA";', 'pub const BETA: &str = "WRONG";')
+    expect(() => extractRustErrorCodes(bad)).toThrow(/名字与值不一致/)
   })
 })

@@ -44,6 +44,8 @@ export const InvokeErrorCode = {
   SETTINGS_UPDATE_FAILED: 'SETTINGS_UPDATE_FAILED',
   /** 快捷键注册失败(M3:global-shortcut register 失败) */
   SHORTCUT_REGISTER_FAILED: 'SHORTCUT_REGISTER_FAILED',
+  /** 对置顶条目做了不允许的操作(删除)。置顶条目须先取消置顶才能删除 */
+  ITEM_PINNED: 'ITEM_PINNED',
 } as const
 
 export type InvokeErrorCode = (typeof InvokeErrorCode)[keyof typeof InvokeErrorCode]

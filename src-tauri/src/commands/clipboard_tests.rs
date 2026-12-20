@@ -87,6 +87,24 @@ fn test_images_dir() -> std::path::PathBuf {
     }
 
     #[test]
+    fn delete_item_with_conn_pinned_returns_item_pinned() {
+        // 置顶条目删除被存储层拦截,错误码穿过命令层不变样(仍是 ITEM_PINNED)
+        let conn = db_with_sample_data();
+        let list = list_items_with_conn(&conn, 50, &test_images_dir(), None).unwrap();
+        let target_id = list[0].id;
+        assert!(items::toggle_pin(&conn, target_id).unwrap(), "置顶应返回 true");
+
+        let err = delete_item_with_conn(&conn, target_id, &test_images_dir()).unwrap_err();
+        assert_eq!(
+            err.code,
+            codes::ITEM_PINNED,
+            "命令层应原样透传 ITEM_PINNED,实际: {} ({})",
+            err.code,
+            err.message
+        );
+    }
+
+    #[test]
     fn copy_back_nonexistent_returns_not_found() {
         let conn = init_db_in_memory().unwrap();
         let clipboard = ClipboardContext::new().expect("ClipboardContext");

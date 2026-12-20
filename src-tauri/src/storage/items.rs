@@ -16,7 +16,7 @@ use std::path::Path;
 
 use crate::clipboard::classify::{detect_subtype, ContentSubtype};
 use crate::clipboard::types::{AbsPath, RelPath};
-use crate::error::AppError;
+use crate::error::{codes, AppError};
 use crate::models::{truncate_title, ClipboardItem, ContentKind, StorageByKind};
 use crate::storage::search::bigram_cjk;
 
@@ -449,6 +449,10 @@ pub fn get_formats(conn: &Connection, id: i64) -> Result<Vec<FormatRow>, AppErro
 /// M2 图片场景:删 DB 行前,对该 item 的图片格式做引用计数删除
 /// (引用数 == 1 时删磁盘原图 + 缩略图)。`images_dir` 为图片根目录。
 pub fn delete(conn: &Connection, id: i64, images_dir: &Path) -> Result<(), AppError> {
+    // 第一道:置顶条目不允许删除(体检 I2)。必须在删磁盘图片/删 DB 行之前拦下,
+    // 否则置顶图片条目被拦时原图已经没了。
+    ensure_not_pinned(conn, id)?;
+
     // 删 DB 前:查该 item 的图片格式 file_path,引用计数删除磁盘文件
     let image_paths: Vec<RelPath> = conn
         .prepare("SELECT file_path FROM clipboard_formats WHERE item_id = ?1 AND file_path IS NOT NULL")
@@ -468,6 +472,26 @@ pub fn delete(conn: &Connection, id: i64, images_dir: &Path) -> Result<(), AppEr
     // 删 DB 行(CASCADE 清 formats)
     conn.execute("DELETE FROM clipboard_items WHERE id = ?1", params![id])
         .map_err(|e| AppError::internal(format!("删除条目 {} 失败: {}", id, e)))?;
+    Ok(())
+}
+
+/// 置顶拦截:行存在且 pinned=1 → Err(ITEM_PINNED)。
+///
+/// 行不存在时放行(COALESCE 兜底为 0),保住「删不存在的 id 返回 Ok」的存量契约。
+fn ensure_not_pinned(conn: &Connection, id: i64) -> Result<(), AppError> {
+    let pinned: i64 = conn
+        .query_row(
+            "SELECT COALESCE((SELECT pinned FROM clipboard_items WHERE id = ?1), 0)",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(|e| AppError::internal(format!("查条目 {id} 置顶状态失败: {e}")))?;
+    if pinned != 0 {
+        return Err(AppError::new(
+            codes::ITEM_PINNED,
+            format!("条目 {id} 已置顶,请先取消置顶再删除"),
+        ));
+    }
     Ok(())
 }
 
@@ -1525,3 +1549,7 @@ mod tests {
         assert_eq!(deleted, 0, "空 DB 清空应返回 0");
     }
 }
+
+#[cfg(test)]
+#[path = "items_delete_tests.rs"]
+mod delete_tests;
