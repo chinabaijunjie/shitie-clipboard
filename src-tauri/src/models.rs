@@ -149,6 +149,8 @@ pub struct StorageStats {
     pub by_kind: StorageByKind,
     /// 磁盘占用字节数(DB BLOB + 图片文件 size 列总和)
     pub storage_bytes: i64,
+    /// 置顶条数
+    pub pinned: i64,
 }
 
 /// 分页列表响应(list_items / search_items 命令用,序列化给前端)。

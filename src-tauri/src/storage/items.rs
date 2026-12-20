@@ -517,6 +517,16 @@ pub fn count_by_kind(conn: &Connection) -> Result<HashMap<(String, Option<String
     Ok(map)
 }
 
+/// 统计置顶条数(pinned = 1)。
+pub fn count_pinned(conn: &Connection) -> Result<i64, AppError> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM clipboard_items WHERE pinned = 1",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(|e| AppError::internal(format!("count_pinned 失败: {e}")))
+}
+
 /// 把 count_by_kind 的 HashMap 转成 StorageByKind。
 ///
 /// link / markdown 从 text+rich 里拆出来(subtype='link'/'markdown' 的不计入 text/rich)。

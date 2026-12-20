@@ -572,3 +572,20 @@ fn test_images_dir() -> std::path::PathBuf {
         assert_eq!(err.code, codes::NOT_FOUND, "错误口径不变");
         assert!(!flag.load(Ordering::SeqCst), "回填失败后标志应清回 false,不残留");
     }
+
+    #[test]
+    fn storage_stats_counts_total_and_pinned() {
+        let conn = db_with_sample_data(); // 3 条纯文本
+
+        let stats = storage_stats_with_conn(&conn).unwrap();
+        assert_eq!(stats.total, 3, "3 条纯文本,total 应为 3");
+        assert_eq!(stats.pinned, 0, "初始无置顶,pinned 应为 0");
+
+        // 置顶其中一条后再取一次:pinned 变 1,total 不受置顶影响
+        let list = list_items_with_conn(&conn, 50, &test_images_dir(), None).unwrap();
+        assert!(items::toggle_pin(&conn, list[0].id).unwrap(), "置顶应返回 true");
+
+        let stats = storage_stats_with_conn(&conn).unwrap();
+        assert_eq!(stats.pinned, 1, "置顶 1 条后 pinned 应为 1");
+        assert_eq!(stats.total, 3, "置顶不改变 total,仍应为 3");
+    }

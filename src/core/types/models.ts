@@ -100,6 +100,8 @@ export interface StorageStats {
   readonly byKind: StorageByKind
   /** 磁盘占用字节数 */
   readonly storageBytes: number
+  /** 置顶条数 */
+  readonly pinned: number
 }
 
 /** StorageStats 的 Zod schema(校验后端 invoke 返回) */
@@ -115,4 +117,5 @@ export const StorageStatsSchema = z.object({
     markdown: z.number().int().nonnegative(),
   }),
   storageBytes: z.number().int().nonnegative(),
+  pinned: z.number().int().nonnegative(),
 })

@@ -429,19 +429,26 @@ pub fn copy_back(
     })
 }
 
-/// 存储统计(设置面板「存储」模块用)。
-#[tauri::command]
-pub fn get_storage_stats(state: State<'_, crate::AppState>) -> Result<StorageStats, AppError> {
-    let conn = state.db();
-    let kind_map = items::count_by_kind(&conn)?;
+/// 存储统计核心逻辑(接 &Connection,可单测;命令层只做转发)。
+pub fn storage_stats_with_conn(conn: &Connection) -> Result<StorageStats, AppError> {
+    let kind_map = items::count_by_kind(conn)?;
     let by_kind = items::storage_by_kind_from_map(&kind_map);
     let total: i64 = by_kind.text + by_kind.rich + by_kind.image + by_kind.file + by_kind.mixed;
-    let storage_bytes = cleanup::total_storage_bytes(&conn)?;
+    let storage_bytes = cleanup::total_storage_bytes(conn)?;
+    let pinned = items::count_pinned(conn)?;
     Ok(StorageStats {
         total,
         by_kind,
         storage_bytes,
+        pinned,
     })
+}
+
+/// 存储统计(设置面板「存储」模块用)。
+#[tauri::command]
+pub fn get_storage_stats(state: State<'_, crate::AppState>) -> Result<StorageStats, AppError> {
+    let conn = state.db();
+    storage_stats_with_conn(&conn)
 }
 
 /// 清空所有历史(DB + 图片文件)。
