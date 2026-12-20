@@ -3,9 +3,9 @@
  *
  * 从 SpotlightPanel.interaction.test.tsx 抽出,供下面三个测试文件共用
  * (通信层的三处 vi.mock 是文件级的,留在各测试文件里,工厂里引用本套件的 fakeBackend):
- * - src/components/SpotlightPanel.interaction.test.tsx(键盘交互,WP-0,9 例)
- * - src/components/SpotlightPanel.selection.test.tsx(选中跟随,WP-2,7 例)
- * - src/components/SpotlightPanel.pinnedDelete.test.tsx(置顶条目不可删除,WP-1 前端轮,5 例)
+ * - src/components/SpotlightPanel.interaction.test.tsx(键盘交互,WP-0)
+ * - src/components/SpotlightPanel.selection.test.tsx(选中跟随,WP-2)
+ * - src/components/SpotlightPanel.pinnedDelete.test.tsx(置顶条目不可删除,WP-1 前端轮)
  *
  * 用法:测试文件把本套件的 import 写在所有 import 的最前面(套件必须先于组件模块完成求值),
  * 再 beforeEach(resetFakeBackend) 重置假后端。

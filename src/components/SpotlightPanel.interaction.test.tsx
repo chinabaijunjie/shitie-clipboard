@@ -47,7 +47,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 beforeEach(resetFakeBackend)
 
-describe('SpotlightPanel 键盘交互(真实组件 + 假后端,钉住现状)', () => {
+describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
   // 钉住当前行为(体检 #1),现状,保持——给 TODO「全新启动无选中项」定案
   // 从未选中(selectedId = null)时下标现算为 -1,加载完成后也不会自动选中。
   it('列表加载完成后没有任何选中行(selectedId 为 null,预览区空态)', async () => {
@@ -60,8 +60,10 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端,钉住现状)', (
     expect(screen.getByText('选择一条记录')).toBeInTheDocument()
   })
 
-  // 钉住当前行为(体检 I1),WP-3 会改写
-  it('搜索框聚焦时 ↓ / ↑ / 回车:选中项不变,不调用任何命令(对照:失焦后 ↓ 生效)', async () => {
+  // 新行为(WP-3,改写自体检 I1 现状例):搜索框聚焦时 ↓ / ↑ 导航生效——
+  // 按 ↓ 先让输入框失焦(焦点交给列表,后续按键按非聚焦分支处理)、搜索词保留、
+  // 选中从无选中落到结果第 0 条;再 ↓ → 第 1 条;↑ → 回到第 0 条。
+  it('搜索框聚焦时按 ↓ / ↑:输入框失焦,搜索词保留,选中跟着移动', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
     await settleMountDebounce()
@@ -70,19 +72,132 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端,钉住现状)', (
     const input = getSearchInput()
     await user.click(input)
     expect(document.activeElement).toBe(input)
+    await user.keyboard('条')
+    await screen.findByText('已加载全部 3 条') // 三条都命中「条」,搜索已生效
 
     await user.keyboard('{ArrowDown}')
-    await user.keyboard('{ArrowUp}')
-    await user.keyboard('{Enter}')
-
-    expect(selectedRowIndex()).toBe(-1)
-    expect(fakeBackend.state.calls).toEqual([])
-
-    // 对照(防空转):失焦后同样的 ↓ 生效(从无选中 -1 落到第 0 条)→ 证明 keydown 确实冒泡到了 window 监听
-    input.blur()
-    await user.keyboard('{ArrowDown}')
+    expect(document.activeElement).not.toBe(input) // 输入框失焦
+    expect(input.value).toBe('条') // 搜索词保留
     expect(selectedRowIndex()).toBe(0)
     expect(selectedRowTitle()).toBe('第一条')
+
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowIndex()).toBe(1)
+    expect(selectedRowTitle()).toBe('第二条')
+
+    await user.keyboard('{ArrowUp}')
+    expect(selectedRowIndex()).toBe(0)
+    expect(selectedRowTitle()).toBe('第一条')
+  })
+
+  // 新行为(WP-3):聚焦 + 无选中 + 回车 → 回填结果第 0 条并把它设为选中。
+  // 夹具打「第二」只剩一条(第二条 id=2)→ copy_back {id:2} 随后 hide_window(顺序钉死);选中落到第 0 行。
+  it('聚焦 + 无选中 + 回车:copy_back 收到结果第 0 条 id,随后 hide_window,该条被选中', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    const input = getSearchInput()
+    await user.click(input)
+    await user.keyboard('第二')
+    await screen.findByText('已加载全部 1 条') // 只剩第二条
+    expect(selectedRowIndex()).toBe(-1) // 无选中
+    fakeBackend.state.calls = []
+
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(callsOf('hide_window')).toHaveLength(1))
+    expect(fakeBackend.state.calls.map((c) => c.cmd)).toEqual(['copy_back', 'hide_window'])
+    expect(callsOf('copy_back')[0]?.args).toEqual({ id: 2 })
+    // 回填成功:该条前置(本就是唯一一条)+ 设为选中 → 第 0 行
+    expect(selectedRowIndex()).toBe(0)
+    expect(selectedRowTitle()).toBe('第二条')
+  })
+
+  // 新行为(WP-3):聚焦前已选中一条且它在结果里 + 回车 → 回填的是选中的那条,不是第 0 条。
+  // 先 ↓↓ 选中「第二条」(id=2),再聚焦搜索框打「条」出 3 条结果(选中 id=2 仍在结果里),回车 → {id:2}。
+  it('聚焦前已选中一条且在结果里 + 回车:copy_back 收到选中那条的 id,不是第 0 条', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    // 非聚焦 ↓↓ → 选中第 1 行(第二条)
+    await user.keyboard('{ArrowDown}')
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('第二条')
+
+    // 聚焦 + 打「条」出 3 条结果;选中 id=2 在结果里 → 回落规则不动它
+    const input = getSearchInput()
+    await user.click(input)
+    await user.keyboard('条')
+    await screen.findByText('已加载全部 3 条')
+    expect(selectedRowTitle()).toBe('第二条')
+    fakeBackend.state.calls = []
+
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(callsOf('hide_window')).toHaveLength(1))
+    expect(callsOf('copy_back')[0]?.args).toEqual({ id: 2 })
+    // 回填成功 → 第二条前置到第 0 行,选中跟随条目
+    expect(selectedRowIndex()).toBe(0)
+    expect(selectedRowTitle()).toBe('第二条')
+  })
+
+  // 新行为(WP-3):聚焦 + 搜索无结果 + 回车 → 不动:既没有 copy_back 也没有 hide_window。
+  it('聚焦 + 搜索无结果 + 回车:不调用任何命令', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    const input = getSearchInput()
+    await user.click(input)
+    await user.keyboard('不存在')
+    await waitFor(() => expect(callsOf('search_items')).toHaveLength(1)) // 搜索已发出且返回
+    fakeBackend.state.calls = []
+
+    await user.keyboard('{Enter}')
+    await settleMountDebounce() // 留出时间窗:若误触发任何命令都会被记录
+    expect(fakeBackend.state.calls).toEqual([])
+  })
+
+  // 新行为(WP-3):聚焦时其余按键仍归输入框——按字母 p 只打进搜索框,不触发置顶。
+  it('聚焦时按字母 p:字打进搜索框,toggle_pin 没被调用', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    const input = getSearchInput()
+    await user.click(input)
+    await user.keyboard('p')
+    expect(input.value).toBe('p')
+    await settleMountDebounce() // 等打字触发的搜索防抖走完,给误触发留出时间窗
+    expect(callsOf('toggle_pin')).toHaveLength(0)
+  })
+
+  // 新行为(WP-3,修复计划点名的完整链路):聚焦 → 打「第二」→ ↓ → 回车 → 回填并隐藏。
+  // ↓ 先失焦并选中结果第 0 条(唯一一条:第二条 id=2);回车回填 → copy_back {id:2} 随后 hide_window。
+  it('完整链路:聚焦 → 打「第二」→ ↓ → 回车 → copy_back(结果第 0 条) 随后 hide_window', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    const input = getSearchInput()
+    await user.click(input)
+    await user.keyboard('第二')
+    await screen.findByText('已加载全部 1 条')
+
+    await user.keyboard('{ArrowDown}')
+    expect(document.activeElement).not.toBe(input) // ↓ 已失焦
+    expect(selectedRowTitle()).toBe('第二条') // 选中结果第 0 条
+    fakeBackend.state.calls = []
+
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(callsOf('hide_window')).toHaveLength(1))
+    expect(fakeBackend.state.calls.map((c) => c.cmd)).toEqual(['copy_back', 'hide_window'])
+    expect(callsOf('copy_back')[0]?.args).toEqual({ id: 2 })
   })
 
   // 钉住当前行为(Esc 三分支),WP-3 要保持不变

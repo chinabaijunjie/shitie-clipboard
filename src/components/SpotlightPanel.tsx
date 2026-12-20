@@ -218,9 +218,17 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
 
   // 键盘交互
   useEffect(() => {
+    // WP-3:↑↓ 移动选中(聚焦/非聚焦分支共用):nextIndex 算新下标 → 存对应条目的 id(WP-2 口径)
+    const moveSelection = (direction: -1 | 1) => {
+      // CR 修复:loadMore 副作用移出 setState updater(updater 需纯函数,StrictMode 下会双调)
+      const next = nextIndex(selectedIndex, direction, items.length)
+      setSelectedId(items[next]?.id ?? null)
+      // 只在向下且接近已加载尾部(剩 3 条内)→ 预加载下一页,保证连续导航不断档
+      if (direction === 1 && hasMore && next >= items.length - 3) void loadMore()
+    }
     const onKey = (e: KeyboardEvent) => {
       const searchFocused = document.activeElement === searchInputRef.current
-      // 搜索框聚焦时:Esc 有搜索→清空 / 无搜索→隐藏窗口;其余交给输入框
+      // 搜索框聚焦时(WP-3):Esc 两段式;↓ / ↑ 失焦并移动选中;回车回填;其余交给输入框
       if (searchFocused) {
         if (e.key === 'Escape') {
           e.preventDefault()
@@ -231,6 +239,23 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
             void hideWindow()
           }
         }
+        // ↓ / ↑:先失焦(焦点交给列表,后续按键按非聚焦分支处理),再用同一套算法移动选中;列表空时不动
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          if (items.length === 0) return
+          e.preventDefault()
+          searchInputRef.current?.blur()
+          moveSelection(e.key === 'ArrowDown' ? 1 : -1)
+        }
+        // 回车:列表空 → 不动;有选中 → 回填选中;无选中 → 回填结果第 0 条并设为选中
+        else if (e.key === 'Enter') {
+          if (items.length === 0) return
+          e.preventDefault()
+          const target = selectedItem ?? items[0]
+          if (!target) return
+          if (!selectedItem) setSelectedId(target.id)
+          void handleCopyBack(target.id)
+        }
+        // 其余按键照旧交给输入框(打字、Tab 等),不触发任何动作
         return
       }
       // 非搜索框聚焦:列表导航 + / 聚焦搜索 + Esc 隐藏
@@ -246,19 +271,12 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
         case 'ArrowUp':
           if (items.length === 0) return
           e.preventDefault()
-          // WP-2:算法不变,落点改成「下标对应条目的 id」
-          setSelectedId(items[nextIndex(selectedIndex, -1, items.length)]?.id ?? null)
+          moveSelection(-1)
           break
         case 'ArrowDown':
           if (items.length === 0) return
           e.preventDefault()
-          {
-            // CR 修复:loadMore 副作用移出 setState updater(updater 需纯函数,StrictMode 下会双调)
-            const next = nextIndex(selectedIndex, 1, items.length)
-            setSelectedId(items[next]?.id ?? null)
-            // 接近已加载尾部(剩 3 条内)→ 预加载下一页,保证连续导航不断档
-            if (hasMore && next >= items.length - 3) void loadMore()
-          }
+          moveSelection(1)
           break
         case 'Enter':
           if (items.length === 0) return
@@ -281,7 +299,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [items, items.length, selectedIndex, selectedItem, handleCopyBack, handleDelete, handleTogglePin, hasMore, loadMore])
+  }, [items, searchText, items.length, selectedIndex, selectedItem, handleCopyBack, handleDelete, handleTogglePin, hasMore, loadMore])
 
   return (
     <div
