@@ -57,6 +57,13 @@ export const eventBus = new EventBus()
 // ============================================================
 export const EVENTS = {
   THEME_CHANGED: 'theme:changed',
+  /**
+   * 剪贴板监听线程停止状态变化(应用内广播)。
+   * 与 TAURI_EVENTS.WATCHER_STOPPED 是两样东西:后者是后端 emit 的 Tauri 事件
+   * (后端 → 前端);这里是前端模块收到 Tauri 事件、置位闩锁后,向应用内广播
+   * 「闩锁已变化」,订阅方读 isWatcherStopped() 取当前值。
+   */
+  WATCHER_STOPPED_CHANGED: 'clipboard:watcher-stopped-changed',
 } as const
 
 // ============================================================

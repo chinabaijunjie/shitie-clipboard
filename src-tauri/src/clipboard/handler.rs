@@ -38,7 +38,8 @@ pub const CLIPBOARD_ADDED_EVENT: &str = "clipboard://added";
 /// 消费自身写入标志,决定是否跳过本次剪贴板变化(纯函数,可单测)。
 ///
 /// 业务契约(copy_back 反馈循环防护):
-/// - 标志被置位(copy_back 写剪贴板前 mark)→ 返回 true(跳过本次,这是自身写入)
+/// - 标志被置位(copy_back 写剪贴板前置位,见 commands::clipboard::with_self_write_flag)
+///   → 返回 true(跳过本次,这是自身写入)
 /// - 标志未置位(用户真实复制)→ 返回 false(正常捕获)
 ///
 /// 用 swap(false) 消费:保证只跳过一次,下一次变化(真实复制)正常处理。
@@ -91,6 +92,21 @@ fn read_settings_or<T>(
 /// 不把可能的密钥写进历史(兜底值是业务契约,单测锁定)。
 fn read_sensitive_filter_enabled(settings: &Mutex<Settings>) -> bool {
     read_settings_or(settings, "敏感过滤开关", true, |s| s.enable_sensitive_filter)
+}
+
+/// 敏感过滤开关。设置拿得到就读设置;拿不到(AppState 未就绪 / 锁中毒)一律按
+/// 「过滤开启」兜底。
+///
+/// 🔒 fail-closed 业务契约:未就绪与锁中毒同向兜底,宁可多过滤一次,不把可能的
+/// 密钥写进历史。兜底值是业务契约,单测锁定。
+fn sensitive_filter_enabled(settings: Option<&Mutex<Settings>>) -> bool {
+    match settings {
+        Some(m) => read_sensitive_filter_enabled(m),
+        None => {
+            log::error!("[clipboard] AppState 未就绪,敏感过滤按兜底值「开启」处理");
+            true
+        }
+    }
 }
 
 /// 读自动清理三上限(保留天数,容量MB,条数上限)。锁中毒按「不清理」兜底
@@ -195,21 +211,13 @@ impl ClipboardHandler for ClipboardChangeHandler {
         }
 
         // 4.5 敏感信息过滤(M4):读设置决定是否启用,检测纯文本是否含已知敏感模式
-        match self.app.try_state::<crate::AppState>() {
-            Some(state) => {
-                // 锁中毒按「过滤开启」兜底(宁可少存一条,不把可能的密钥写进历史)
-                let enable_filter = read_sensitive_filter_enabled(state.settings());
-                if enable_filter {
-                    if let Some(text) = filter::extract_plain_text(&captured.formats) {
-                        if filter::is_sensitive(&text) {
-                            log::info!("[clipboard] 跳过敏感内容(API key/token/私钥)");
-                            return;
-                        }
-                    }
+        let state = self.app.try_state::<crate::AppState>();
+        if sensitive_filter_enabled(state.as_deref().map(|s| s.settings())) {
+            if let Some(text) = filter::extract_plain_text(&captured.formats) {
+                if filter::is_sensitive(&text) {
+                    log::info!("[clipboard] 跳过敏感内容(API key/token/私钥)");
+                    return;
                 }
-            }
-            None => {
-                log::warn!("[clipboard] AppState 未就绪,敏感过滤被跳过");
             }
         }
 
@@ -247,7 +255,6 @@ impl ClipboardHandler for ClipboardChangeHandler {
                 // M3:自动清理(保留天数 + 容量上限 + 条数上限)
                 // 每次成功写入后触发,从 AppState 读设置决定是否清理
                 if let Some(state) = self.app.try_state::<crate::AppState>() {
-                    // 锁中毒按「不清理」兜底(三个上限全 0)
                     let (retention_days, max_storage_mb, max_items) =
                         read_cleanup_limits(state.settings());
                     if crate::commands::settings::should_run_cleanup(retention_days, max_storage_mb)
@@ -322,7 +329,7 @@ mod tests {
     fn should_skip_by_flag_skips_when_marked() {
         // 业务契约:copy_back 置位后,handler 应跳过本次变化(防反馈循环)
         let flag = AtomicBool::new(false);
-        flag.store(true, Ordering::SeqCst); // 模拟 copy_back mark_self_write
+        flag.store(true, Ordering::SeqCst); // 模拟 copy_back 置位标志
         assert!(should_skip_by_flag(&flag), "置位后应跳过(自身写入)");
     }
 
@@ -343,16 +350,7 @@ mod tests {
 
     // ===== read_settings_or 测试(锁中毒不 panic) =====
 
-    /// 造一个已中毒的 Mutex<Settings>:持锁期间 panic,锁即中毒(catch_unwind 吞掉
-    /// 这一次 panic,只留毒锁给被测对象)。
-    fn poisoned_settings_mutex() -> Mutex<Settings> {
-        let mutex = Mutex::new(Settings::default());
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = mutex.lock().expect("测试辅助:先拿锁");
-            panic!("故意 panic 使锁中毒");
-        }));
-        mutex
-    }
+    use crate::test_support::poisoned_settings_mutex;
 
     #[test]
     fn read_settings_or_poisoned_returns_filter_fallback_true() {
@@ -417,6 +415,40 @@ mod tests {
             read_cleanup_limits(&mutex),
             (0, 0, 0),
             "中毒兜底应按「不清理」处理(三上限全 0)"
+        );
+    }
+
+    // ===== sensitive_filter_enabled 测试(未就绪 / 中毒同向 fail-closed) =====
+
+    #[test]
+    fn sensitive_filter_enabled_none_treats_as_enabled() {
+        // AppState 未就绪(try_state 返回 None)按「过滤开启」兜底:宁可多过滤一次,
+        // 不把可能的密钥写进历史(fail-closed 业务契约)
+        assert!(
+            sensitive_filter_enabled(None),
+            "未就绪应按「过滤开启」兜底,而不是跳过过滤"
+        );
+    }
+
+    #[test]
+    fn sensitive_filter_enabled_poisoned_treats_as_enabled() {
+        // 锁中毒与未就绪同向 fail-closed:同样按「过滤开启」兜底
+        let mutex = poisoned_settings_mutex();
+        assert!(
+            sensitive_filter_enabled(Some(&mutex)),
+            "锁中毒应按「过滤开启」兜底,而不是 panic 或跳过过滤"
+        );
+    }
+
+    #[test]
+    fn sensitive_filter_enabled_healthy_reads_setting() {
+        // 健康锁:读到设置里的真实值(关闭 = 不过滤)
+        let mut s = Settings::default();
+        s.enable_sensitive_filter = false;
+        let mutex = Mutex::new(s);
+        assert!(
+            !sensitive_filter_enabled(Some(&mutex)),
+            "健康锁应读到设置真实值 false,而不是兜底值"
         );
     }
 }

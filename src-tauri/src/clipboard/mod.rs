@@ -43,8 +43,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(500);
 ///
 /// ⚠️ 跨语言契约(两端镜像):与前端 `src/core/events/index.ts` 的
 /// `TAURI_EVENTS.WATCHER_STOPPED` 必须同名。事件名跨语言,改任一端必须同一轮
-/// 同步另一端——`src/core/events/index.test.ts` 有镜像锁守护(抽 Rust 源码里
-/// 所有 `pub const *_EVENT` 与 `Object.values(TAURI_EVENTS)` 比集合相等)。
+/// 同步另一端——`src/core/events/index.test.ts` 有镜像锁守护:锁只读
+/// clipboard/handler.rs 与 clipboard/mod.rs 两个文件里行首的 `pub const *_EVENT`,
+/// 与 `Object.values(TAURI_EVENTS)` 比集合相等。别的目录加事件常量时,
+/// 要把对应文件加进锁里,否则新事件不受镜像守护。
 pub const WATCHER_STOPPED_EVENT: &str = "clipboard://watcher-stopped";
 
 /// 监听线程退出原因分类(纯函数,可单测)。
@@ -81,17 +83,21 @@ fn classify_exit(
 
 /// 通知前端监听线程已停止(事件负载:原因字符串)。
 ///
-/// emit 失败只记 warn 不向上抛:通知失败不能拖垮监听线程的退出流程,
+/// emit 失败只记 error 不向上抛:通知失败不能拖垮监听线程的退出流程,
 /// 更不能在监听线程里再炸出第二个问题。
 fn notify_watcher_stopped(app: &AppHandle, reason: &str) {
     if let Err(e) = app.emit(WATCHER_STOPPED_EVENT, reason) {
-        log::warn!("[clipboard] 发送监听停止事件失败: {e}");
+        log::error!("[clipboard] 发送监听停止事件失败: {e}");
     }
 }
 
 /// 剪贴板监听器句柄(持有停止通道,drop 即停止)。
 ///
 /// 命名加 Handle 后缀,避免与 clipboard_rs::ClipboardWatcher trait 同名冲突。
+///
+/// 「handle drop = 应用退出」的语义依赖接线约定:handle 只存在 AppState 里
+/// (lib.rs 的 setup 构造),别处不长期持有——存在第二份长命 handle 时,
+/// 应用退出判定会提前/延后,classify_exit 会分错类。
 pub struct ClipboardWatcherHandle {
     _shutdown: WatcherShutdown,
     /// 应用仍在运行时为 false;handle 被 drop(应用退出)时置 true。
@@ -160,6 +166,12 @@ impl ClipboardWatcherHandle {
 /// watcher 线程主体:开 DB → 建 handler → 创建 watcher → 发回 shutdown → start_watch(阻塞)。
 ///
 /// 任一步失败都 log 后 return(线程退出,不 panic)。shutdown 通过 channel 发回主线程。
+///
+/// ⚠️ 启动失败路径上的停止通知送不到前端:启动失败发生在 setup 阶段,WebView 还没
+/// 创建,emit 即发即弃无缓冲(constraints.md「Tauri v2 setup 时序坑」)。不过 start()
+/// 随即返回 Err,lib.rs 的 setup 里 `.expect("剪贴板监听启动失败")` 会中止启动,
+/// 所以不存在「应用照常运行却没人监听」的状态。真正指望送达前端的,是最后一处
+/// 「意外停止」的通知——那时应用已运行,WebView 已就绪。
 fn run_watcher(
     app: AppHandle,
     db_path: &Path,

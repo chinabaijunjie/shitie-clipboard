@@ -592,15 +592,7 @@ fn test_images_dir() -> std::path::PathBuf {
 
     // ===== effective_list_limit 测试(命令路径不再 panic) =====
 
-    /// 造一个已中毒的 Mutex<Settings>(与 handler.rs 同法:持锁 panic,catch_unwind 吞掉)。
-    fn poisoned_settings_mutex() -> Mutex<Settings> {
-        let mutex = Mutex::new(Settings::default());
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = mutex.lock().expect("测试辅助:先拿锁");
-            panic!("故意 panic 使锁中毒");
-        }));
-        mutex
-    }
+    use crate::test_support::poisoned_settings_mutex;
 
     #[test]
     fn effective_list_limit_poisoned_mutex_returns_internal_error() {

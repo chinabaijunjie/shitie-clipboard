@@ -1,11 +1,9 @@
 /**
  * SpotlightPanel 交互测试共用套件 — 假 Tauri 后端 + 夹具 / 查询 / 渲染辅助函数。
  *
- * 从 SpotlightPanel.interaction.test.tsx 抽出,供下面三个测试文件共用
- * (通信层的三处 vi.mock 是文件级的,留在各测试文件里,工厂里引用本套件的 fakeBackend):
- * - src/components/SpotlightPanel.interaction.test.tsx(键盘交互,WP-0)
- * - src/components/SpotlightPanel.selection.test.tsx(选中跟随,WP-2)
- * - src/components/SpotlightPanel.pinnedDelete.test.tsx(置顶条目不可删除,WP-1 前端轮)
+ * 供 src/components/SpotlightPanel.*.test.tsx 系列共用
+ * (谁用谁 import,这里不逐一列)。
+ * 通信层的三处 vi.mock 是文件级的,留在各测试文件里,工厂里引用本套件的 fakeBackend。
  *
  * 用法:测试文件把本套件的 import 写在所有 import 的最前面(套件必须先于组件模块完成求值),
  * 再 beforeEach(resetFakeBackend) 重置假后端。
@@ -47,11 +45,12 @@ const fakeBackend = vi.hoisted(() => {
     calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }>
     /** 测试塞进来的「下一次 delete_item 的拒绝错误」;null = 正常删除。用完即清空(hoisted 工厂里拿不到导入,错误对象由测试用真实 InvokeError 构造后塞入) */
     nextDeleteError: unknown
-    /** WP-2:捕获 listen 注册的 added 回调(N4 用 act 手动触发后端 emit);null = 未注册/已注销 */
+    /** 捕获 listen 注册的 added 回调(用例可手动触发后端 emit);null = 未注册/已注销 */
     listenCallback: ((event: { payload: unknown }) => void) | null
   } = { items: [], calls: [], nextDeleteError: null, listenCallback: null }
 
-  /** list_items 的 kinds 口径(照 useClipboardItems.ts:239-244 的过滤实现) */
+  /** list_items 的 kinds 口径:不带前缀的值比 contentKind,subtype: 前缀的值比 contentSubtype(各条件任一命中即算匹配)。
+   *  ⚠️ 与后端 kind_where 有一处差异:后端的普通值还要求「条目无子类型」,这里没做——现有夹具的条目都没有子类型,用例不受影响。 */
   function matchesKinds(item: Item, kinds: string[]): boolean {
     return kinds.some((k) =>
       k.startsWith('subtype:')
@@ -90,7 +89,7 @@ const fakeBackend = vi.hoisted(() => {
         return { items: result, total: result.length }
       }
       case 'delete_item': {
-        // WP-1:测试可指定下一次删除以某个错误拒绝(兜底路径用);用完即清空,防泄漏到后续调用
+        // 测试可指定下一次删除以某个错误拒绝(兜底路径用);用完即清空,防泄漏到后续调用
         if (state.nextDeleteError !== null) {
           const err = state.nextDeleteError
           state.nextDeleteError = null
@@ -200,9 +199,9 @@ export async function settleMountDebounce(): Promise<void> {
   })
 }
 
-/** WP-1 夹具:一条置顶 + 两条未置顶。
+/** 夹具:一条置顶 + 两条未置顶。
  *  置顶甲的 lastCopiedAt 最小 → 按 P 取消置顶后按 lastCopiedAt 重排为 [普通乙, 普通丙, 置顶甲],
- *  顺序确定(WP-2 起选中跟随条目,取消置顶后选中自动落到最后的置顶甲)。 */
+ *  顺序确定(选中跟随条目:取消置顶后选中自动落到最后的置顶甲)。 */
 export function pinnedPlusTwo(): ClipboardItem[] {
   return [
     makeItem(1, '置顶甲', { pinned: true, pinnedAt: 1728800001000, lastCopiedAt: 1728800000100 }),
@@ -211,7 +210,7 @@ export function pinnedPlusTwo(): ClipboardItem[] {
   ]
 }
 
-// ClipboardList 选中变化时会调 scrollIntoView(ClipboardList.tsx:55);happy-dom 已实现该方法,无需打桩。
+// ClipboardList 选中变化时会调 scrollIntoView;happy-dom 已实现该方法,无需打桩。
 
 /**
  * 重置假后端状态(各测试文件 beforeEach 统一调):条目回默认三文本夹具,

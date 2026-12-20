@@ -8,6 +8,8 @@
 //! - get_settings:读当前设置
 //! - update_settings:写设置 + 联动(改快捷键→unregister/register,改自启→enable/disable)
 
+use std::sync::{Mutex, MutexGuard};
+
 use tauri::State;
 
 use crate::error::{codes, AppError};
@@ -23,11 +25,43 @@ pub fn should_run_cleanup(retention_days: i64, max_storage_mb: i64) -> bool {
     retention_days > 0 || max_storage_mb > 0
 }
 
+/// 读取设置的完整快照(命令路径专用)。
+///
+/// 🔒 锁中毒契约:返回 `SETTINGS_LOAD_FAILED` 错误而不是 panic——命令路径上的
+/// panic 会炸掉整个 Tauri 应用(v2.0.0 教训:回填命令里一次 panic 让进程整体退出,
+/// 常驻的应用直接消失,要用户手动重新启动)。读设置失败最多让前端拿到一次报错,
+/// 代价远小于进程崩溃。
+/// (watcher 路径与此相反:锁中毒按兜底值继续跑,见 clipboard/handler.rs 的
+/// `read_settings_or`——监听线程崩不起,也无需向上传播。)
+fn read_settings_snapshot(settings: &Mutex<Settings>) -> Result<Settings, AppError> {
+    settings.lock().map(|guard| guard.clone()).map_err(|_| {
+        log::error!("[settings] Settings Mutex 中毒,读取设置失败");
+        AppError::new(
+            codes::SETTINGS_LOAD_FAILED,
+            "设置状态异常(读取失败),请重启应用",
+        )
+    })
+}
+
+/// 获取设置更新用的锁守卫(命令路径专用)。
+///
+/// 🔒 锁中毒契约:同 [`read_settings_snapshot`],命令路径不 panic、向上传播
+/// `SETTINGS_UPDATE_FAILED`,由前端提示用户重启;watcher 路径才兜底
+/// (clipboard/handler.rs 的 `read_settings_or`)。
+fn lock_settings_for_update(settings: &Mutex<Settings>) -> Result<MutexGuard<'_, Settings>, AppError> {
+    settings.lock().map_err(|_| {
+        log::error!("[settings] Settings Mutex 中毒,更新设置失败");
+        AppError::new(
+            codes::SETTINGS_UPDATE_FAILED,
+            "设置状态异常(保存失败),请重启应用",
+        )
+    })
+}
+
 /// 读当前设置。
 #[tauri::command]
 pub fn get_settings(state: State<'_, crate::AppState>) -> Result<Settings, AppError> {
-    let settings = state.settings();
-    Ok(settings.lock().expect("Settings Mutex 中毒").clone())
+    read_settings_snapshot(state.settings())
 }
 
 /// 更新设置(完整替换语义)。
@@ -47,8 +81,7 @@ pub fn update_settings(
     new_settings: Settings,
 ) -> Result<Settings, AppError> {
     // 整个临界区持锁:读旧值 → 快捷键联动 → 持久化 → 写内存
-    let guard = state.settings();
-    let mut current = guard.lock().expect("Settings Mutex 中毒");
+    let mut current = lock_settings_for_update(state.settings())?;
 
     let old_settings = current.clone();
 
@@ -100,6 +133,7 @@ pub fn update_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     fn make_settings(shortcut: &str) -> Settings {
         Settings {
@@ -155,5 +189,55 @@ mod tests {
     #[test]
     fn should_run_cleanup_both_enabled() {
         assert!(should_run_cleanup(7, 50));
+    }
+
+    // ===== 命令路径锁中毒测试(不 panic,向上传播错误) =====
+
+    #[test]
+    fn read_settings_snapshot_poisoned_returns_settings_load_failed() {
+        let err = read_settings_snapshot(&crate::test_support::poisoned_settings_mutex())
+            .unwrap_err();
+        assert_eq!(
+            err.code,
+            codes::SETTINGS_LOAD_FAILED,
+            "锁中毒读取应返回 SETTINGS_LOAD_FAILED,而不是 panic"
+        );
+    }
+
+    #[test]
+    fn read_settings_snapshot_healthy_returns_copy() {
+        let s = make_settings("Cmd+Shift+V");
+        let mutex = Mutex::new(s);
+        let snapshot = read_settings_snapshot(&mutex).expect("健康锁应读取成功");
+        let in_lock = mutex.lock().expect("测试辅助:读锁内值").clone();
+        assert_eq!(
+            snapshot, in_lock,
+            "快照应与锁内设置相等(完整副本,不是部分字段)"
+        );
+    }
+
+    #[test]
+    fn lock_settings_for_update_poisoned_returns_settings_update_failed() {
+        let err =
+            lock_settings_for_update(&crate::test_support::poisoned_settings_mutex()).unwrap_err();
+        assert_eq!(
+            err.code,
+            codes::SETTINGS_UPDATE_FAILED,
+            "锁中毒更新应返回 SETTINGS_UPDATE_FAILED,而不是 panic"
+        );
+    }
+
+    #[test]
+    fn lock_settings_for_update_healthy_allows_write() {
+        let mutex = Mutex::new(Settings::default());
+        {
+            let mut guard = lock_settings_for_update(&mutex).expect("健康锁应获取成功");
+            guard.max_items = 200;
+        }
+        assert_eq!(
+            mutex.lock().expect("测试辅助:读锁内值").max_items,
+            200,
+            "经守卫写入的值应落进锁内设置"
+        );
     }
 }

@@ -22,6 +22,8 @@ mod models;
 mod macos_panel;
 mod settings;
 mod storage;
+#[cfg(test)]
+mod test_support;
 mod window_control;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,12 +88,6 @@ impl AppState {
     /// 自身写入标志的引用(给「置位 → 干活 → 失败清回」的封装用)。
     pub fn self_write_flag(&self) -> &AtomicBool {
         &self.self_write_flag
-    }
-
-    /// 标记「下一次剪贴板变化是自身写入,watcher 应跳过」。
-    /// copy_back 写剪贴板前调用。
-    pub fn mark_self_write(&self) {
-        self.self_write_flag.store(true, Ordering::SeqCst);
     }
 }
 

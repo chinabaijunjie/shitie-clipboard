@@ -22,8 +22,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-// WP-2 改动:listen 从「永不回调」改为捕获回调,供 N4 用例经 act 手动触发 added 事件
-// (照 useClipboardItems.test.ts 的做法);其余用例不触发,行为与原来的永不回调等价。
+// listen mock:只捕获 clipboard://added 的回调(存进 fakeBackend.state.listenCallback,供用例手动触发后端 emit);
+// 其它事件名的注册照常返回注销函数。
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async (_event: string, cb: (event: { payload: unknown }) => void) => {
     if (_event === 'clipboard://added') fakeBackend.state.listenCallback = cb
@@ -33,7 +33,7 @@ vi.mock('@tauri-apps/api/event', () => ({
   }),
 }))
 
-// WP-1 改动:保留 @core/api 的真实导出(InvokeError / InvokeErrorCode 等),只替换 call——
+// 保留 @core/api 的真实导出(InvokeError / InvokeErrorCode 等),只替换 call——
 // 否则组件里的 InvokeError 是 undefined,instanceof 判别走不通(兜底路径用例需要真类)
 vi.mock('@core/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@core/api')>()),
@@ -244,7 +244,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
   })
 
   // 钉住当前行为(nextIndex 循环导航),现状,保持
-  // 起点是无选中 -1(挂载时边界保护所致):第一次 ↓ 落到 0,之后 0→1→2→0 循环;↑ 从 0 循环到 2
+  // 起点是无选中(selectedId 为 null,下标现算得 -1):第一次 ↓ 落到 0,之后 0→1→2→0 循环;↑ 从 0 循环到 2
   it('非聚焦 ↓ 从无选中(-1)落到第 0 条后 0→1→2→0 循环,↑ 从 0 循环到 2', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
