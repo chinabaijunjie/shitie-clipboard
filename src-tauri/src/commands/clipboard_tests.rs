@@ -589,3 +589,48 @@ fn test_images_dir() -> std::path::PathBuf {
         assert_eq!(stats.pinned, 1, "置顶 1 条后 pinned 应为 1");
         assert_eq!(stats.total, 3, "置顶不改变 total,仍应为 3");
     }
+
+    // ===== effective_list_limit 测试(命令路径不再 panic) =====
+
+    /// 造一个已中毒的 Mutex<Settings>(与 handler.rs 同法:持锁 panic,catch_unwind 吞掉)。
+    fn poisoned_settings_mutex() -> Mutex<Settings> {
+        let mutex = Mutex::new(Settings::default());
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = mutex.lock().expect("测试辅助:先拿锁");
+            panic!("故意 panic 使锁中毒");
+        }));
+        mutex
+    }
+
+    #[test]
+    fn effective_list_limit_poisoned_mutex_returns_internal_error() {
+        let err = effective_list_limit(&poisoned_settings_mutex(), None).unwrap_err();
+        assert_eq!(
+            err.code, codes::INTERNAL_ERROR,
+            "锁中毒应返回 INTERNAL_ERROR,而不是 panic"
+        );
+    }
+
+    #[test]
+    fn effective_list_limit_none_zero_max_items_uses_default_50() {
+        // max_items = 0(不限)时,前端不传 limit 应落到默认 50
+        let mut s = Settings::default();
+        s.max_items = 0;
+        let mutex = Mutex::new(s);
+        assert_eq!(
+            effective_list_limit(&mutex, None).unwrap(),
+            50,
+            "max_items=0 应用默认 50"
+        );
+    }
+
+    #[test]
+    fn effective_list_limit_explicit_limit_wins() {
+        // 前端显式传了 limit → 直接用,不读设置
+        let mutex = Mutex::new(Settings::default());
+        assert_eq!(
+            effective_list_limit(&mutex, Some(7)).unwrap(),
+            7,
+            "显式 limit 优先于设置"
+        );
+    }

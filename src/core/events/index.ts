@@ -66,4 +66,10 @@ export const EVENTS = {
 export const TAURI_EVENTS = {
   /** 新增或去重更新一条剪贴板记录(watcher 捕获后 emit) */
   CLIPBOARD_ADDED: 'clipboard://added',
+  /**
+   * 监听线程意外停止(应用还活着但复制不再进历史,提示用户重启)。
+   * 镜像自 src-tauri/src/clipboard/mod.rs::WATCHER_STOPPED_EVENT——
+   * 事件名跨语言,改任一端必须同一轮同步另一端(index.test.ts 有镜像锁)。
+   */
+  WATCHER_STOPPED: 'clipboard://watcher-stopped',
 } as const

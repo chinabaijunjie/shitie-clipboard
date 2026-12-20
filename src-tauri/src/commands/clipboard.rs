@@ -14,15 +14,33 @@
 use clipboard_rs::{Clipboard, ClipboardContent, ClipboardContext};
 use rusqlite::Connection;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use tauri::State;
 
 use crate::clipboard::{title, uti};
 use crate::error::{codes, AppError};
 use crate::models::{ListPage, StorageStats};
+use crate::settings::Settings;
 use crate::storage::{cleanup, items};
 
 /// 列表默认条数上限(前端不传 limit 时)。
 const DEFAULT_LIST_LIMIT: i64 = 50;
+
+/// 计算列表有效条数上限:显式 `limit` 优先;否则读设置里的 `max_items`
+/// (`> 0` 才用,否则用 [`DEFAULT_LIST_LIMIT`])。
+///
+/// 锁中毒不 panic:向上传播 INTERNAL_ERROR(命令路径上的 panic 会炸掉整个应用,
+/// v2.0.0 的教训;列表查不到最多报错,不该崩进程)。
+fn effective_list_limit(settings: &Mutex<Settings>, limit: Option<i64>) -> Result<i64, AppError> {
+    if let Some(l) = limit {
+        return Ok(l);
+    }
+    let guard = settings.lock().map_err(|_| {
+        AppError::internal("Settings Mutex 中毒: 无法读取 max_items,列表查询中止")
+    })?;
+    let max = guard.max_items;
+    Ok(if max > 0 { max } else { DEFAULT_LIST_LIMIT })
+}
 
 /// 更新指定条目的 last_copied_at 为当前时间(M3:回填后移到最前)。
 ///
@@ -333,15 +351,7 @@ pub fn list_items(
     offset: Option<i64>,
     kinds: Option<Vec<String>>,
 ) -> Result<ListPage, AppError> {
-    let effective_limit = match limit {
-        Some(l) => l,
-        None => {
-            let guard = state.settings();
-            let s = guard.lock().expect("Settings Mutex 中毒");
-            let max = s.max_items;
-            if max > 0 { max } else { DEFAULT_LIST_LIMIT }
-        }
-    };
+    let effective_limit = effective_list_limit(state.settings(), limit)?;
     // kinds: 空 Vec 或 None = 不过滤
     let kinds_ref = kinds.filter(|ks| !ks.is_empty());
     let conn = state.db();

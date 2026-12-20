@@ -20,7 +20,7 @@
 //! 5. insert_or_update_multi 写 DB + emit 前端
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use clipboard_rs::{Clipboard, ClipboardHandler};
 use rusqlite::Connection;
@@ -29,6 +29,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::clipboard::capture::{self, CaptureDecision};
 use crate::clipboard::filter;
 use crate::clipboard::title;
+use crate::settings::Settings;
 use crate::storage::items::{self, FormatInput};
 
 /// 前端监听的事件名(新增或去重更新一条时推送)。
@@ -63,6 +64,41 @@ pub fn should_skip_empty_capture(formats: &[crate::clipboard::capture::CapturedF
         return false;
     }
     String::from_utf8_lossy(&only.data).trim().is_empty()
+}
+
+/// 读设置。锁中毒时不 panic:记 error 日志并返回 fallback。
+///
+/// 旧实现在这里 panic,监听线程随之中断(复制不再进历史):日志里留有
+/// error 记录,界面上却没有任何提示。这里用调用方给的 fallback 兜底:
+/// - 敏感过滤:fallback = true(宁可少存一条,不把可能的密钥写进历史)
+/// - 自动清理:fallback = (0, 0, 0)(三个上限全 0 = 不清理)
+fn read_settings_or<T>(
+    settings: &Mutex<Settings>,
+    what: &str,
+    fallback: T,
+    f: impl FnOnce(&Settings) -> T,
+) -> T {
+    match settings.lock() {
+        Ok(guard) => f(&guard),
+        Err(_) => {
+            log::error!("[clipboard] Settings Mutex 中毒({what}),按兜底值处理");
+            fallback
+        }
+    }
+}
+
+/// 读敏感过滤开关。锁中毒按「过滤开启」兜底——宁可少存一条,
+/// 不把可能的密钥写进历史(兜底值是业务契约,单测锁定)。
+fn read_sensitive_filter_enabled(settings: &Mutex<Settings>) -> bool {
+    read_settings_or(settings, "敏感过滤开关", true, |s| s.enable_sensitive_filter)
+}
+
+/// 读自动清理三上限(保留天数,容量MB,条数上限)。锁中毒按「不清理」兜底
+/// (三个上限全 0 = 不清理;兜底值是业务契约,单测锁定)。
+fn read_cleanup_limits(settings: &Mutex<Settings>) -> (i64, i64, i64) {
+    read_settings_or(settings, "自动清理上限", (0, 0, 0), |s| {
+        (s.retention_days, s.max_storage_mb, s.max_items)
+    })
 }
 
 /// 剪贴板变化处理器。
@@ -161,10 +197,8 @@ impl ClipboardHandler for ClipboardChangeHandler {
         // 4.5 敏感信息过滤(M4):读设置决定是否启用,检测纯文本是否含已知敏感模式
         match self.app.try_state::<crate::AppState>() {
             Some(state) => {
-                let enable_filter = {
-                    let guard = state.settings().lock().expect("Settings Mutex 中毒");
-                    guard.enable_sensitive_filter
-                };
+                // 锁中毒按「过滤开启」兜底(宁可少存一条,不把可能的密钥写进历史)
+                let enable_filter = read_sensitive_filter_enabled(state.settings());
                 if enable_filter {
                     if let Some(text) = filter::extract_plain_text(&captured.formats) {
                         if filter::is_sensitive(&text) {
@@ -213,11 +247,9 @@ impl ClipboardHandler for ClipboardChangeHandler {
                 // M3:自动清理(保留天数 + 容量上限 + 条数上限)
                 // 每次成功写入后触发,从 AppState 读设置决定是否清理
                 if let Some(state) = self.app.try_state::<crate::AppState>() {
-                    let (retention_days, max_storage_mb, max_items) = {
-                        let guard = state.settings();
-                        let s = guard.lock().expect("Settings Mutex 中毒");
-                        (s.retention_days, s.max_storage_mb, s.max_items)
-                    };
+                    // 锁中毒按「不清理」兜底(三个上限全 0)
+                    let (retention_days, max_storage_mb, max_items) =
+                        read_cleanup_limits(state.settings());
                     if crate::commands::settings::should_run_cleanup(retention_days, max_storage_mb)
                         || max_items > 0
                     {
@@ -307,5 +339,84 @@ mod tests {
         let flag = AtomicBool::new(true);
         assert!(should_skip_by_flag(&flag), "第一次:跳过自身写入");
         assert!(!should_skip_by_flag(&flag), "第二次:已消费,正常捕获真实复制");
+    }
+
+    // ===== read_settings_or 测试(锁中毒不 panic) =====
+
+    /// 造一个已中毒的 Mutex<Settings>:持锁期间 panic,锁即中毒(catch_unwind 吞掉
+    /// 这一次 panic,只留毒锁给被测对象)。
+    fn poisoned_settings_mutex() -> Mutex<Settings> {
+        let mutex = Mutex::new(Settings::default());
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = mutex.lock().expect("测试辅助:先拿锁");
+            panic!("故意 panic 使锁中毒");
+        }));
+        mutex
+    }
+
+    #[test]
+    fn read_settings_or_poisoned_returns_filter_fallback_true() {
+        // 敏感过滤契约:读不到设置按「过滤开启」处理(宁可少存一条,不把可能的密钥写进历史)
+        let mutex = poisoned_settings_mutex();
+        let enable =
+            read_settings_or(&mutex, "敏感过滤开关", true, |s| s.enable_sensitive_filter);
+        assert!(enable, "锁中毒应返回 fallback=true(过滤开启),而不是 panic");
+    }
+
+    #[test]
+    fn read_settings_or_poisoned_returns_cleanup_fallback_zeros() {
+        // 自动清理契约:读不到设置按「不清理」处理(三个上限全 0)
+        let mutex = poisoned_settings_mutex();
+        let limits = read_settings_or(&mutex, "自动清理上限", (0, 0, 0), |s| {
+            (s.retention_days, s.max_storage_mb, s.max_items)
+        });
+        assert_eq!(
+            limits, (0, 0, 0),
+            "锁中毒应返回 fallback=(0,0,0)(不清理),而不是 panic"
+        );
+    }
+
+    #[test]
+    fn read_settings_or_healthy_lock_reads_real_values() {
+        // 未中毒:应读到设置里的真实值而不是 fallback
+        let mut s = Settings::default();
+        s.enable_sensitive_filter = false;
+        s.retention_days = 30;
+        s.max_storage_mb = 100;
+        s.max_items = 200;
+        let mutex = Mutex::new(s);
+        assert_eq!(
+            read_settings_or(&mutex, "敏感过滤开关", true, |s| s.enable_sensitive_filter),
+            false,
+            "健康锁应读到真实值 false,而不是 fallback"
+        );
+        assert_eq!(
+            read_settings_or(&mutex, "自动清理上限", (0, 0, 0), |s| {
+                (s.retention_days, s.max_storage_mb, s.max_items)
+            }),
+            (30, 100, 200),
+            "健康锁应读到真实上限,而不是 fallback"
+        );
+    }
+
+    #[test]
+    fn sensitive_filter_fallback_is_enabled_when_poisoned() {
+        // 业务契约落在包装函数里(单测够得到):中毒兜底必须按「过滤开启」处理
+        let mutex = poisoned_settings_mutex();
+        assert!(
+            read_sensitive_filter_enabled(&mutex),
+            "中毒兜底应按「过滤开启」处理(宁可少存,不漏密钥)"
+        );
+    }
+
+    #[test]
+    fn cleanup_limits_fallback_is_no_cleanup_when_poisoned() {
+        // 业务契约落在包装函数里(单测够得到):中毒兜底必须按「不清理」处理
+        let mutex = poisoned_settings_mutex();
+        assert_eq!(
+            read_cleanup_limits(&mutex),
+            (0, 0, 0),
+            "中毒兜底应按「不清理」处理(三上限全 0)"
+        );
     }
 }

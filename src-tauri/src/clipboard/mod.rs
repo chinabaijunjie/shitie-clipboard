@@ -26,24 +26,85 @@ pub mod uti;
 
 use std::{
     path::Path,
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, Ordering},
     sync::Arc,
     time::Duration,
 };
 
 use clipboard_rs::{ClipboardWatcher as _, ClipboardWatcherContext, WatcherShutdown};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 use handler::{ClipboardChangeHandler, CLIPBOARD_ADDED_EVENT};
 
 /// 监听轮询间隔(500ms,Maccy/clipboard-master 共识值)。
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
+/// 监听线程意外停止时通知前端的事件名。
+///
+/// ⚠️ 跨语言契约(两端镜像):与前端 `src/core/events/index.ts` 的
+/// `TAURI_EVENTS.WATCHER_STOPPED` 必须同名。事件名跨语言,改任一端必须同一轮
+/// 同步另一端——`src/core/events/index.test.ts` 有镜像锁守护(抽 Rust 源码里
+/// 所有 `pub const *_EVENT` 与 `Object.values(TAURI_EVENTS)` 比集合相等)。
+pub const WATCHER_STOPPED_EVENT: &str = "clipboard://watcher-stopped";
+
+/// 监听线程退出原因分类(纯函数,可单测)。
+#[derive(Debug, PartialEq, Eq)]
+pub enum WatchExit {
+    /// 正常退出:应用退出,`ClipboardWatcherHandle` 被 drop(`stopping` 已置位)。
+    Normal,
+    /// 意外退出:应用仍在运行,监听线程自己停了
+    /// (Windows 下 clipboard-rs `recv()` 出错就 break 的静默路径,或监听线程 panic)。
+    Unexpected,
+}
+
+/// 按「watch 结果 + handle 是否已被 drop」分类退出原因。
+///
+/// 契约:
+/// - `Err`(监听线程 panic)→ 一律 Unexpected(panic 不可能是计划中的退出);
+/// - `Ok` + `stopping` 已置位(handle 被 drop = 应用退出)→ Normal;
+/// - `Ok` + `stopping` 未置位(应用还在运行,监听自己停了)→ Unexpected。
+fn classify_exit(
+    watch_result: &Result<(), Box<dyn std::any::Any + Send>>,
+    stopping: bool,
+) -> WatchExit {
+    match watch_result {
+        Err(_) => WatchExit::Unexpected,
+        Ok(()) => {
+            if stopping {
+                WatchExit::Normal
+            } else {
+                WatchExit::Unexpected
+            }
+        }
+    }
+}
+
+/// 通知前端监听线程已停止(事件负载:原因字符串)。
+///
+/// emit 失败只记 warn 不向上抛:通知失败不能拖垮监听线程的退出流程,
+/// 更不能在监听线程里再炸出第二个问题。
+fn notify_watcher_stopped(app: &AppHandle, reason: &str) {
+    if let Err(e) = app.emit(WATCHER_STOPPED_EVENT, reason) {
+        log::warn!("[clipboard] 发送监听停止事件失败: {e}");
+    }
+}
+
 /// 剪贴板监听器句柄(持有停止通道,drop 即停止)。
 ///
 /// 命名加 Handle 后缀,避免与 clipboard_rs::ClipboardWatcher trait 同名冲突。
 pub struct ClipboardWatcherHandle {
     _shutdown: WatcherShutdown,
+    /// 应用仍在运行时为 false;handle 被 drop(应用退出)时置 true。
+    /// 监听线程退出时据此区分「正常停止」与「意外停止」(见 [`classify_exit`])。
+    stopping: Arc<AtomicBool>,
+}
+
+impl Drop for ClipboardWatcherHandle {
+    fn drop(&mut self) {
+        // ⚠️ 时序依据:Drop::drop 先于字段析构执行——随后 _shutdown 被 drop、
+        // 停止信号发出、监听线程醒来时,本标志已经是 true,classify_exit 判 Normal。
+        self.stopping.store(true, Ordering::SeqCst);
+    }
 }
 
 impl ClipboardWatcherHandle {
@@ -64,11 +125,21 @@ impl ClipboardWatcherHandle {
         let db_path = db_path.to_path_buf();
         let images_dir = images_dir.to_path_buf();
         let app_for_thread = app;
+        // 停止判定标志:线程持克隆,handle 持本体(drop 时置位)
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stopping_for_thread = stopping.clone();
 
         std::thread::Builder::new()
             .name("clipboard-watcher".into())
             .spawn(move || {
-                run_watcher(app_for_thread, &db_path, &images_dir, self_write_flag, tx_shutdown)
+                run_watcher(
+                    app_for_thread,
+                    &db_path,
+                    &images_dir,
+                    self_write_flag,
+                    tx_shutdown,
+                    stopping_for_thread,
+                )
             })
             .map_err(|e| format!("spawn clipboard-watcher 线程失败: {e}"))?;
 
@@ -81,6 +152,7 @@ impl ClipboardWatcherHandle {
 
         Ok(ClipboardWatcherHandle {
             _shutdown: shutdown,
+            stopping,
         })
     }
 }
@@ -94,14 +166,19 @@ fn run_watcher(
     images_dir: &Path,
     self_write_flag: Arc<AtomicBool>,
     tx_shutdown: std::sync::mpsc::Sender<WatcherShutdown>,
+    stopping: Arc<AtomicBool>,
 ) {
     log::info!("[clipboard] 监听线程启动");
+
+    // handler::new 会吃掉 AppHandle,先留一个克隆给停止通知用
+    let app_for_notify = app.clone();
 
     // 线程内开独立 DB 连接(WAL 模式与主连接并发安全)
     let db = match crate::storage::init_db(db_path) {
         Ok(c) => c,
         Err(e) => {
             log::error!("[clipboard] 线程内开 DB 连接失败: {}", e.message);
+            notify_watcher_stopped(&app_for_notify, "监听启动失败:线程内开 DB 连接失败");
             return;
         }
     };
@@ -111,6 +188,7 @@ fn run_watcher(
         Ok(h) => h,
         Err(e) => {
             log::error!("[clipboard] 构造 handler 失败: {e}");
+            notify_watcher_stopped(&app_for_notify, "监听启动失败:构造 handler 失败");
             return;
         }
     };
@@ -120,12 +198,14 @@ fn run_watcher(
         Ok(w) => w,
         Err(e) => {
             log::error!("[clipboard] 创建 watcher 失败: {e}");
+            notify_watcher_stopped(&app_for_notify, "监听启动失败:创建 watcher 失败");
             return;
         }
     };
     let shutdown = watcher.get_shutdown_channel();
     if tx_shutdown.send(shutdown).is_err() {
         log::error!("[clipboard] 发送 shutdown channel 失败(主线程已放弃启动)");
+        notify_watcher_stopped(&app_for_notify, "监听启动失败:发送 shutdown channel 失败");
         return;
     }
 
@@ -142,15 +222,90 @@ fn run_watcher(
     let watch_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         watcher.start_watch();
     }));
-    match watch_result {
-        Ok(()) => log::info!("[clipboard] 监听线程正常退出"),
-        Err(panic_info) => {
-            let msg = panic_info
-                .downcast_ref::<String>()
-                .map(|s| s.as_str())
-                .or_else(|| panic_info.downcast_ref::<&str>().copied())
-                .unwrap_or("(非字符串 panic)");
-            log::error!("[clipboard] 监听线程 panic(可能是 AddClipboardFormatListener 注册失败): {msg}");
+    // 退出分类:handle 已被 drop(应用退出)= 正常;否则监听在应用还活着时自己停了 = 意外。
+    // (Drop::drop 先于字段析构,_shutdown 唤醒监听线程时 stopping 已置位,判定无窗口期。)
+    match classify_exit(&watch_result, stopping.load(Ordering::SeqCst)) {
+        WatchExit::Normal => {
+            log::info!("[clipboard] 监听线程正常退出(应用退出)");
         }
+        WatchExit::Unexpected => {
+            if let Err(panic_info) = watch_result {
+                let msg = panic_info
+                    .downcast_ref::<String>()
+                    .map(|s| s.as_str())
+                    .or_else(|| panic_info.downcast_ref::<&str>().copied())
+                    .unwrap_or("(非字符串 panic)");
+                log::error!(
+                    "[clipboard] 监听线程 panic(可能是 AddClipboardFormatListener 注册失败): {msg}"
+                );
+            } else {
+                // Windows 下 clipboard-rs recv() 出错 break 的静默路径落在这里
+                log::error!("[clipboard] 监听线程意外停止,应用仍在运行(复制不再进历史)");
+            }
+            notify_watcher_stopped(&app_for_notify, "监听线程意外停止,复制不再进历史,请重启应用");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 构造 catch_unwind 的返回值(纯测试辅助,不碰真实监听)。
+    fn ok_watch_result() -> Result<(), Box<dyn std::any::Any + Send>> {
+        Ok(())
+    }
+    fn panic_watch_result() -> Result<(), Box<dyn std::any::Any + Send>> {
+        Err(Box::new("模拟 panic".to_string()))
+    }
+
+    #[test]
+    fn classify_exit_ok_with_stopping_is_normal() {
+        // 应用退出:handle 已 drop(stopping=true)→ 正常
+        assert_eq!(classify_exit(&ok_watch_result(), true), WatchExit::Normal);
+    }
+
+    #[test]
+    fn classify_exit_ok_without_stopping_is_unexpected() {
+        // 应用还在运行,监听自己停了(Windows recv() 出错 break 的静默路径)→ 意外
+        assert_eq!(
+            classify_exit(&ok_watch_result(), false),
+            WatchExit::Unexpected
+        );
+    }
+
+    #[test]
+    fn classify_exit_panic_is_unexpected_regardless_of_stopping() {
+        // panic 一律意外(handle 已 drop 与否都不该把它当正常退出)
+        assert_eq!(
+            classify_exit(&panic_watch_result(), false),
+            WatchExit::Unexpected
+        );
+        assert_eq!(
+            classify_exit(&panic_watch_result(), true),
+            WatchExit::Unexpected
+        );
+    }
+
+    #[test]
+    fn handle_drop_sets_stopping_flag() {
+        // 不启动监听(start_watch 不调)、不读剪贴板内容(changeCount 不调):
+        // 仅创建 watcher 上下文拿 shutdown channel(WatcherShutdown 字段私有,无法凭空构造)。
+        // new_with_interval 内部只取 NSPasteboard 引用,不读不写内容。
+        let watcher = ClipboardWatcherContext::<ClipboardChangeHandler>::new_with_interval(POLL_INTERVAL)
+            .expect("创建 watcher 上下文");
+        let shutdown = watcher.get_shutdown_channel();
+        let stopping = Arc::new(AtomicBool::new(false));
+
+        let handle = ClipboardWatcherHandle {
+            _shutdown: shutdown,
+            stopping: stopping.clone(),
+        };
+        assert!(!stopping.load(Ordering::SeqCst), "未 drop 前标志应为 false");
+        drop(handle);
+        assert!(
+            stopping.load(Ordering::SeqCst),
+            "handle 被 drop 后标志应已置位(应用退出语义,供 classify_exit 判 Normal)"
+        );
     }
 }
