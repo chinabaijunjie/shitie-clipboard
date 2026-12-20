@@ -126,6 +126,9 @@ export interface UseClipboardItemsResult {
   moveToFront: (id: number) => void
   /** 切换置顶状态(置顶/取消置顶)。同步更新本地列表排序。失败抛错给调用方处理。 */
   togglePin: (id: number) => Promise<void>
+  /** WP-4b:剪贴板监听线程是否已意外停止。收到 backend clipboard://watcher-stopped 后置 true,
+   *  本次运行内不复位(应用还活着但复制不再进历史,只有重启应用才能恢复)。UI 据此显示停止提示。 */
+  watcherStopped: boolean
 }
 
 export function useClipboardItems(): UseClipboardItemsResult {
@@ -136,6 +139,9 @@ export function useClipboardItems(): UseClipboardItemsResult {
   const [loadingMore, setLoadingMore] = useState(false)
   const [searchQuery, setSearchQuery] = useState<string | null>(null)
   const [kindFilter, setKindFilterState] = useState<string[]>([])
+  // WP-4b:监听线程是否已意外停止(收到 backend clipboard://watcher-stopped 后置 true)。
+  // 本次运行内不复位——应用还活着但复制不再进历史,只有重启应用才能恢复。
+  const [watcherStopped, setWatcherStopped] = useState(false)
   // ref 跟踪最新值,让 listen 回调、reload、loadMore(闭包只建一次)能读到当前值
   const searchQueryRef = useRef<string | null>(null)
   const kindFilterRef = useRef<string[]>([])
@@ -226,6 +232,14 @@ export function useClipboardItems(): UseClipboardItemsResult {
 
     void load()
 
+    // WP-4b:监听线程意外停止事件(与 added 监听并存,互不挤掉)。
+    // payload 为原因字符串(Rust notify_watcher_stopped),hook 只关心事件本身;
+    // 收到即置 true,本次运行内不复位(重启应用才能恢复)。
+    const watcherStoppedPromise = listen<unknown>(TAURI_EVENTS.WATCHER_STOPPED, () => {
+      if (cancelled) return
+      setWatcherStopped(true)
+    })
+
     // 监听后端新增/更新事件(仅非搜索模式 + 无类型筛选时更新)
     const unlistenPromise = listen<unknown>(TAURI_EVENTS.CLIPBOARD_ADDED, (event) => {
       if (cancelled) return
@@ -256,9 +270,11 @@ export function useClipboardItems(): UseClipboardItemsResult {
 
     return () => {
       cancelled = true
-      // 处理 listen Promise rejection(注册失败时),避免 unhandled rejection
+      // 处理 listen Promise rejection(注册失败时),避免 unhandled rejection;两个监听都要走
       unlistenPromise.catch((e) => console.error('[clipboard] listen 注册失败:', e))
       void unlistenPromise.then((fn) => fn())
+      watcherStoppedPromise.catch((e) => console.error('[clipboard] watcher-stopped listen 注册失败:', e))
+      void watcherStoppedPromise.then((fn) => fn())
     }
   }, [])
 
@@ -335,5 +351,5 @@ export function useClipboardItems(): UseClipboardItemsResult {
     )
   }, [])
 
-  return { items, loading, error, total, hasMore: items.length < total, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, moveToFront: moveToFrontAction, togglePin }
+  return { items, loading, error, total, hasMore: items.length < total, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, moveToFront: moveToFrontAction, togglePin, watcherStopped }
 }

@@ -22,7 +22,7 @@ import { InvokeError } from '@core/api'
 // (照 useClipboardItems.test.ts 的做法);其余用例不触发,行为与原来的永不回调等价。
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async (_event: string, cb: (event: { payload: unknown }) => void) => {
-    fakeBackend.state.listenCallback = cb
+    if (_event === 'clipboard://added') fakeBackend.state.listenCallback = cb
     return () => {
       fakeBackend.state.listenCallback = null
     }

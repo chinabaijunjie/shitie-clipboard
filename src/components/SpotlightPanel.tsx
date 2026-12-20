@@ -26,7 +26,36 @@ import { useItemFullText } from '@hooks/useItemFullText'
 import { ClipboardList } from '@components/ClipboardList'
 import { ItemPreviewPanel } from '@components/ItemPreviewPanel'
 
-type ProbeStatus = 'checking' | 'ready' | 'timeout'
+/** 探活状态(M0 遗留):checking 探活中 / ready 就绪 / timeout 超时 */
+export type ProbeStatus = 'checking' | 'ready' | 'timeout'
+
+/** WP-4b:右上角状态位的呈现种类。stopped = 监听线程已停止(优先于一切探活状态) */
+export type StatusKind = 'ready' | 'checking' | 'timeout' | 'stopped'
+
+/** 状态位的呈现(纯函数 statusIndicator 的返回):kind 决定长相,label 决定文案 */
+export interface StatusIndicator {
+  readonly kind: StatusKind
+  readonly label: string
+}
+
+/** WP-4b:监听已停止的提示文案(界面与测试共用这一份文案) */
+export const WATCHER_STOPPED_LABEL = '监听已停止，请重启应用'
+
+/**
+ * 计算右上角状态位的呈现(纯函数,可单测)。
+ *
+ * - watcherStopped 为真 → stopped(监听已停止),优先于一切探活状态:
+ *   应用还活着但复制不再进历史,这比探活结果更需要被看到
+ * - 否则按探活结果:ready「后端就绪」/ checking「连接中…」/ timeout「连接超时」(文案沿用现状)
+ */
+export function statusIndicator(probe: ProbeStatus, watcherStopped: boolean): StatusIndicator {
+  if (watcherStopped) {
+    return { kind: 'stopped', label: WATCHER_STOPPED_LABEL }
+  }
+  if (probe === 'ready') return { kind: 'ready', label: '后端就绪' }
+  if (probe === 'checking') return { kind: 'checking', label: '连接中…' }
+  return { kind: 'timeout', label: '连接超时' }
+}
 
 /** 探活超时(ms) */
 const PROBE_TIMEOUT_MS = 5000
@@ -71,7 +100,7 @@ interface SpotlightPanelProps {
 }
 
 export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
-  const { items, loading, error, total, hasMore, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, moveToFront, togglePin } = useClipboardItems()
+  const { items, loading, error, total, hasMore, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, moveToFront, togglePin, watcherStopped } = useClipboardItems()
   // 选中状态只存「条目 id」(WP-2 体检 I3):列表重排(置顶/回填前置/新条目插入/删除)时,
   // 选中的自然是同一条;null = 从未选中。
   const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -86,6 +115,9 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
   // 右侧预览区:当前选中条目 + 应展示文本(title 被截断的超长条目自动拉全文)
   const selectedItem = selectedIndex >= 0 ? (items[selectedIndex] ?? null) : null
   const fullText = useItemFullText(selectedItem)
+
+  // 右上角状态位(WP-4b):watcherStopped 优先于探活结果,详情见 statusIndicator
+  const status = statusIndicator(probe, watcherStopped)
 
   // 列表滚动触底(距底 < 200px)→ 加载下一页
   const handleListScroll = useCallback(() => {
@@ -328,7 +360,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
           >
             <Settings className="h-3.5 w-3.5" aria-hidden />
           </button>
-          {probe === 'ready' ? (
+          {status.kind === 'ready' ? (
             <span
               className="h-[7px] w-[7px] rounded-full"
               style={{
@@ -337,13 +369,28 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
               }}
               title="后端就绪"
             />
-          ) : probe === 'checking' ? (
+          ) : status.kind === 'checking' ? (
             <span className="text-[10px] text-text-tertiary">连接中…</span>
-          ) : (
+          ) : status.kind === 'timeout' ? (
             <span
               className="h-[7px] w-[7px] rounded-full bg-destructive"
               title="连接超时"
             />
+          ) : (
+            /* WP-4b:监听已停止 —— 红点(与连接超时同款)+ 一行红字提示 */
+            <>
+              <span
+                className="h-[7px] w-[7px] rounded-full bg-destructive"
+                title={WATCHER_STOPPED_LABEL}
+              />
+              <span
+                className="text-[10px] text-destructive"
+                role="status"
+                title={WATCHER_STOPPED_LABEL}
+              >
+                {WATCHER_STOPPED_LABEL}
+              </span>
+            </>
           )}
         </div>
       </div>

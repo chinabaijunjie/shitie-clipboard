@@ -23,18 +23,21 @@ import type { ClipboardItem } from '@core/types'
 // vi.mock 工厂被提升到文件顶部,不能直接引用外部 let 变量。
 // 用 vi.hoisted 把可变状态提到工厂能访问的作用域。
 const mockState = vi.hoisted(() => ({
-  /** 捕获 listen 注册的回调(测试中手动触发,模拟后端 emit)。 */
-  listenCallback: null as ((event: { payload: unknown }) => void) | null,
+  /** 捕获 listen 注册的回调,按事件名存(hook 现注册 added + watcher-stopped 两个监听)。 */
+  listenCallbacks: {} as Record<string, (event: { payload: unknown }) => void>,
+  /** 每次注册返回的 unlisten(按注册顺序存;卸载注销断言 H3 用)。 */
+  unlisteners: [] as Array<ReturnType<typeof vi.fn>>,
   /** call mock:按命令名返回数据。数组自动包 ListPage;函数按 args 求值。 */
   callData: {} as Record<string, unknown>,
 }))
 
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn(async (_event: string, cb: (event: { payload: unknown }) => void) => {
-    mockState.listenCallback = cb
-    return () => {
-      mockState.listenCallback = null
-    }
+  listen: vi.fn(async (event: string, cb: (event: { payload: unknown }) => void) => {
+    mockState.listenCallbacks[event] = cb
+    // WP-4b:每次注册返回一个新的 unlisten(H3 要分别断言两个监听都被注销)
+    const unlisten = vi.fn()
+    mockState.unlisteners.push(unlisten)
+    return unlisten
   }),
 }))
 
@@ -65,15 +68,27 @@ function makeItem(id: number, title: string, extra?: Partial<ClipboardItem>): Cl
 }
 
 beforeEach(() => {
-  mockState.listenCallback = null
+  mockState.listenCallbacks = {}
+  mockState.unlisteners = []
   mockState.callData = {}
   vi.clearAllMocks()
 })
 
 afterEach(() => {
-  mockState.listenCallback = null
+  mockState.listenCallbacks = {}
+  mockState.unlisteners = []
   mockState.callData = {}
 })
+
+/**
+ * 手动触发某事件名的后端 emit(照真实 listen 回调的签名)。
+ * 事件名尚未注册监听时抛错——静默跳过会让「忘了注册」的 bug 逃过测试(随写随测 §1.22 快速失败)。
+ */
+function emitTauriEvent(name: string, payload: unknown): void {
+  const cb = mockState.listenCallbacks[name]
+  if (!cb) throw new Error(`emitTauriEvent: 事件 ${name} 尚未注册监听`)
+  cb({ payload })
+}
 
 /**
  * flush 异步:等待 hook 内的 async load 完成(call mock 是 async,
@@ -257,7 +272,7 @@ describe('useClipboardItems 搜索状态机', () => {
     // 模拟后端 emit added 事件(searchQueryRef.current === null,非搜索模式)
     const newItem = makeItem(2, '新复制')
     act(() => {
-      mockState.listenCallback?.({ payload: newItem })
+      emitTauriEvent('clipboard://added', newItem)
     })
 
     // 新条目应被前置
@@ -287,7 +302,7 @@ describe('useClipboardItems 搜索状态机', () => {
     // 模拟后端 emit added 事件 → 搜索模式下应忽略
     const newItem = makeItem(3, '新复制')
     act(() => {
-      mockState.listenCallback?.({ payload: newItem })
+      emitTauriEvent('clipboard://added', newItem)
     })
 
     // 列表不应更新(仍为搜索结果 1 条,不含新条目)
@@ -385,7 +400,7 @@ describe('useClipboardItems 搜索状态机', () => {
     // 此时 added 事件应恢复接收(searchQueryRef.current === null)
     const newItem = makeItem(2, 'B')
     act(() => {
-      mockState.listenCallback?.({ payload: newItem })
+      emitTauriEvent('clipboard://added', newItem)
     })
 
     expect(result.current.items).toHaveLength(2)
@@ -460,7 +475,7 @@ describe('useClipboardItems 分页加载', () => {
     await flushAsync()
 
     act(() => {
-      mockState.listenCallback?.({ payload: makeItem(99, '新') })
+      emitTauriEvent('clipboard://added', makeItem(99, '新'))
     })
     // 新条目入列表,total 同步增长(items 3 / total 3,hasMore 仍 false)
     expect(result.current.total).toBe(3)
@@ -618,5 +633,71 @@ describe('moveToFront 置顶分区', () => {
     const result = moveToFront(items, 2)
     // 应该是:2(置顶B 前移) → 1(置顶A) → 3(普通)
     expect(result.map((i) => i.id)).toEqual([2, 1, 3])
+  })
+})
+
+// ============================================================
+// WP-4b:监听已停止(watcher-stopped 事件)状态
+// ============================================================
+
+describe('useClipboardItems 监听已停止(WP-4b)', () => {
+  it('H1:watcherStopped 初值 false;收到 watcher-stopped 事件后置 true;再触发一次仍是 true(本次运行内不复位)', async () => {
+    mockState.callData = { list_items: [makeItem(1, '已有')] }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    expect(result.current.watcherStopped).toBe(false)
+
+    // 后端 emit 监听停止事件(payload 为原因字符串,与 Rust notify_watcher_stopped 对齐)
+    act(() => {
+      emitTauriEvent('clipboard://watcher-stopped', 'watcher exited unexpectedly')
+    })
+    expect(result.current.watcherStopped).toBe(true)
+
+    // 重复收到同一事件 → 仍为 true(状态不复位;只有重启应用才恢复)
+    act(() => {
+      emitTauriEvent('clipboard://watcher-stopped', 'watcher exited unexpectedly')
+    })
+    expect(result.current.watcherStopped).toBe(true)
+  })
+
+  it('H2:两个监听共存 — 先收 watcher-stopped 再收 added,新增条目照常进列表,watcherStopped 仍为 true', async () => {
+    mockState.callData = { list_items: [makeItem(1, '已有')] }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    act(() => {
+      emitTauriEvent('clipboard://watcher-stopped', 'watcher exited unexpectedly')
+    })
+    expect(result.current.watcherStopped).toBe(true)
+
+    // 监听虽已停止,但 added 事件路径不受影响(事件共存,互不挤掉)
+    act(() => {
+      emitTauriEvent('clipboard://added', makeItem(2, '停止后仍能进的最后一条'))
+    })
+
+    expect(result.current.items).toHaveLength(2)
+    expect(result.current.items[0].id).toBe(2)
+    expect(result.current.watcherStopped).toBe(true)
+  })
+
+  it('H3:卸载时两个监听的 unlisten 都被调用各 1 次', async () => {
+    mockState.callData = { list_items: [] }
+    const { unmount } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    // hook 应注册了两个监听(added + watcher-stopped),各带独立 unlisten
+    expect(mockState.unlisteners).toHaveLength(2)
+
+    unmount()
+
+    // unlisten 的注销经 promise.then 微任务落定(hook 里 void unlistenPromise.then((fn) => fn())),
+    // 卸载是同步的 → 断言前 flush 一次微任务
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(mockState.unlisteners[0]).toHaveBeenCalledTimes(1)
+    expect(mockState.unlisteners[1]).toHaveBeenCalledTimes(1)
   })
 })
