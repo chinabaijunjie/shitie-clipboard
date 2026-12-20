@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::State;
 
+use crate::clipboard::types::WhitelistUti;
 use crate::clipboard::{title, uti};
 use crate::error::{codes, AppError};
 use crate::models::{ListPage, StorageStats};
@@ -140,6 +141,10 @@ fn truncate_chars(s: &str, n: usize) -> String {
 /// 标志必须在写剪贴板**之前**置位(监听线程轮询到变化时消费它),所以失败只能在事后清;
 /// 不清的话监听线程会把用户下一次真实复制误判成自身写入而跳过(体检 S1③),
 /// 该次复制不进历史且无任何提示。
+///
+/// 约定:传进来的 action 只包含「写剪贴板」这一步,写成功之后不再有会失败的步骤
+/// (写成功后如果 action 还失败,标志会被清掉,这次自身写入就会被监听线程当成
+/// 用户的一次真实复制)。写成功后的收尾步骤放 [`finish_copy_back`]。
 pub fn with_self_write_flag<T>(
     flag: &AtomicBool,
     action: impl FnOnce() -> Result<T, AppError>,
@@ -152,21 +157,23 @@ pub fn with_self_write_flag<T>(
     result
 }
 
-/// 回填:读 DB 该条所有格式 → 组装 Vec<ClipboardContent> → set 原子写回剪贴板。
+/// 回填的待写入内容:写剪贴板之前的全部准备结果。
+pub struct PreparedCopyBack {
+    contents: Vec<ClipboardContent>,
+    title: String,
+}
+
+/// 回填第一步「准备」:读 DB 该条所有格式 → 组装 Vec<ClipboardContent>。
+///
+/// 不碰系统剪贴板,所以不需要自身写入标志保护(标志见 [`with_self_write_flag`])。
+/// 条目不存在、组装后无可回填内容 → 报错(此时剪贴板未被触碰,失败无副作用)。
 ///
 /// M2 多格式回填:把该 item 所有存下来的格式都写回(保留 Word 富文本格式等)。
-/// ⚠️ set(Vec) 内部已 clearContents + writeObjects(原子多格式写),不需要手动 clear。
-/// ⚠️ 不能连续多次 set_text/set_image(单格式 set 会清掉其他格式)。
-///
-/// 图片格式(png/tiff):从磁盘读原图 → RustImageData → ClipboardContent::Image。
-///
-/// 返回回填的条目标题(前端可显示)。
-pub fn copy_back_with_conn(
+pub fn prepare_copy_back(
     conn: &Connection,
-    clipboard: &ClipboardContext,
     id: i64,
     images_dir: &std::path::Path,
-) -> Result<String, AppError> {
+) -> Result<PreparedCopyBack, AppError> {
     // 读该 item 的所有格式行
     let formats = items::get_formats(conn, id)?;
     if formats.is_empty() {
@@ -199,20 +206,56 @@ pub fn copy_back_with_conn(
         return Err(AppError::new(codes::CLIPBOARD_WRITE_FAILED, msg));
     }
 
+    Ok(PreparedCopyBack {
+        contents: assembled.contents,
+        title: assembled.title,
+    })
+}
+
+/// 回填第二步「写入」:全流程唯一碰系统剪贴板的一步(set 原子写回)。
+///
+/// ⚠️ set(Vec) 内部已 clearContents + writeObjects(原子多格式写),不需要手动 clear;
+/// 不能连续多次 set_text/set_image(单格式 set 会清掉其他格式)。
+///
+/// ⚠️ 契约:写成功之后本函数不允许再有任何会失败的步骤。调用方用
+/// [`with_self_write_flag`] 保护本函数(失败就清标志),失败只可能发生在剪贴板
+/// 还没被写入的时候;一旦写入成功,标志必须保留给监听线程消费——此时清掉,
+/// 这次自身写入就会被监听线程当成用户的一次真实复制(复制次数 +1、排到最前、
+/// 推给前端)。
+fn write_back(prepared: PreparedCopyBack) -> Result<String, AppError> {
+    // ⚠️ ClipboardContext 在这里现造一个(短生命周期,用完即弃):
+    // 它失败这条路径同样在标志保护内,失败时剪贴板尚未被写入,清标志是安全的
+    let clipboard = ClipboardContext::new().map_err(|e| {
+        AppError::new(
+            codes::CLIPBOARD_WRITE_FAILED,
+            format!("创建 ClipboardContext 失败: {e}"),
+        )
+    })?;
     // set 原子写(内部已 clear)
-    clipboard.set(assembled.contents).map_err(|e| {
+    clipboard.set(prepared.contents).map_err(|e| {
         AppError::new(
             codes::CLIPBOARD_WRITE_FAILED,
             format!("写回剪贴板失败: {e}"),
         )
     })?;
-    log::info!("[copy_back] 条目 {} 写回剪贴板成功", id);
+    Ok(prepared.title)
+}
 
-    // M3:更新 last_copied_at(回填后将该条移到最前)
-    // ⚠️ 不加 copy_count:copy_count 反映「被复制次数」,回填不是新复制
-    update_last_copied_at(conn, id)?;
-
-    Ok(assembled.title)
+/// 回填第三步「收尾」:更新 last_copied_at(回填后该条移到最前)。
+///
+/// ⚠️ 更新失败只记 error 日志、不向上抛,无论成败都返回 title。
+/// 理由:剪贴板已经写成功,对用户的回填已经完成;此时报错会让前端把一次成功的
+/// 回填当成失败(窗口不隐藏、底栏报错,而剪贴板其实已经变了)。
+/// ⚠️ 不加 copy_count:copy_count 反映「被复制次数」,回填不是新复制。
+pub fn finish_copy_back(conn: &Connection, id: i64, title: String) -> String {
+    if let Err(e) = update_last_copied_at(conn, id) {
+        log::error!(
+            "[copy_back] 条目 {id} 已写回剪贴板,但更新 last_copied_at 失败: code={}, message={}",
+            e.code,
+            e.message
+        );
+    }
+    title
 }
 
 /// [`assemble_contents`] 的返回(组装结果)。
@@ -227,7 +270,8 @@ struct AssembledContents {
 
 /// 把 DB 格式行组装成 `Vec<ClipboardContent>`(纯函数,可单测)。
 ///
-/// 逐行解析格式:
+/// 逐行解析格式(每种 UTI 的解析委托给下方 `plain_text_content` / `lossy_text` /
+/// `image_content` 辅助函数):
 /// - 文本/富文本/HTML → 对应 `ClipboardContent` 变体
 /// - 文件 URL → `ClipboardContent::Files`(按行 split)
 /// - 图片(PNG/TIFF)→ 从磁盘读原图 → `ClipboardContent::Image`
@@ -245,81 +289,114 @@ fn assemble_contents(
 
     for (uti_str, blob, file_path) in formats {
         // WhitelistUti::from_str 把 UTI 字符串解析成穷尽 enum(非白名单 → None → 跳过)
-        let Some(white_uti) = crate::clipboard::types::WhitelistUti::from_str(uti_str.as_str()) else {
+        let Some(white_uti) = WhitelistUti::from_str(uti_str.as_str()) else {
             log::debug!("[copy_back] 未知格式 {} 跳过", uti_str);
             continue;
         };
         match white_uti {
-            crate::clipboard::types::WhitelistUti::PlainText => {
-                match blob {
-                    Some(bytes) => match String::from_utf8(bytes.clone()) {
-                        Ok(text) => {
-                            if title.is_empty() {
-                                title.clone_from(&text);
-                            }
-                            contents.push(ClipboardContent::Text(text));
-                        }
-                        Err(e) => {
-                            // ⚠️ 只写 uti/字节数/错误位置,不写内容本身(内容可能敏感)
-                            log::warn!(
-                                "[copy_back] 纯文本格式 {} 非合法 UTF-8({} 字节),跳过不回填: {}",
-                                uti_str,
-                                bytes.len(),
-                                e.utf8_error()
-                            );
-                        }
-                    },
-                    None => {
-                        // 已知缺口:blob 为 NULL 仍按空文本推入(可能回填出空白);是否改成跳过该格式尚未决定
-                        log::warn!("[copy_back] 纯文本格式 {} blob 为 NULL,按空文本回填", uti_str);
-                        contents.push(ClipboardContent::Text(String::new()));
-                    }
+            WhitelistUti::PlainText => {
+                if let Some(content) = plain_text_content(uti_str, blob) {
+                    take_text_title(&mut title, &content);
+                    contents.push(content);
                 }
             }
-            crate::clipboard::types::WhitelistUti::Rich => {
-                let rtf = String::from_utf8_lossy(&blob.clone().unwrap_or_default()).into_owned();
-                contents.push(ClipboardContent::Rtf(rtf));
+            WhitelistUti::Rich => {
+                contents.push(ClipboardContent::Rtf(lossy_text(blob)));
             }
-            crate::clipboard::types::WhitelistUti::Html => {
-                let html = String::from_utf8_lossy(&blob.clone().unwrap_or_default()).into_owned();
-                contents.push(ClipboardContent::Html(html));
+            WhitelistUti::Html => {
+                contents.push(ClipboardContent::Html(lossy_text(blob)));
             }
-            crate::clipboard::types::WhitelistUti::FileUrl => {
-                let blob_data = blob.clone().unwrap_or_default();
-                let urls = String::from_utf8_lossy(&blob_data);
-                let files: Vec<String> = urls.lines().map(String::from).collect();
+            WhitelistUti::FileUrl => {
+                let files: Vec<String> = lossy_text(blob).lines().map(String::from).collect();
                 if title.is_empty() {
                     title = files.first().cloned().unwrap_or_default();
                 }
                 contents.push(ClipboardContent::Files(files));
             }
-            crate::clipboard::types::WhitelistUti::Png | crate::clipboard::types::WhitelistUti::Tiff => {
-                // 图片:从磁盘读原图 → RustImageData
-                if let Some(fp) = file_path {
-                    match read_image_content(images_dir, fp) {
-                        Ok(img_content) => {
-                            if title.is_empty() {
-                                title = "图片".to_string();
-                            }
-                            contents.push(img_content);
-                        }
-                        Err(e) => {
-                            log::warn!("[copy_back] 读图片 {} 失败,跳过: {}", fp, e.message);
-                            image_read_error = Some(format!(
-                                "图片文件 {} 读取失败: {}(磁盘图片可能已损坏/被清理)",
-                                fp, e.message
-                            ));
-                        }
+            WhitelistUti::Png | WhitelistUti::Tiff => match image_content(images_dir, file_path) {
+                Ok(Some(img_content)) => {
+                    if title.is_empty() {
+                        title = "图片".to_string();
                     }
+                    contents.push(img_content);
                 }
-            }
+                Ok(None) => {}
+                Err(msg) => image_read_error = Some(msg),
+            },
         }
     }
 
-    AssembledContents {
-        contents,
-        title,
-        image_read_error,
+    AssembledContents { contents, title, image_read_error }
+}
+
+/// title 仍为空时,用第一个有效纯文本的内容补 title(title 取第一个有效纯文本)。
+/// NULL blob 产出的空文本同样会到这里:对空 title 赋空串,无可观察变化。
+fn take_text_title(title: &mut String, content: &ClipboardContent) {
+    if !title.is_empty() {
+        return;
+    }
+    if let ClipboardContent::Text(text) = content {
+        title.clone_from(text);
+    }
+}
+
+/// 纯文本格式行 → Text 内容。
+///
+/// - 合法 UTF-8 → `Some(Text(text))`
+/// - blob 为 NULL → `Some(Text(空串))`(已知缺口:可能回填出空白,行为保持不变;
+///   是否改成跳过该格式尚未决定)
+/// - 非 UTF-8 → `None`(跳过该格式,不回填坏字节;warn 只写 uti/字节数/错误位置,
+///   不写内容本身——内容可能敏感)
+fn plain_text_content(uti: &str, blob: &Option<Vec<u8>>) -> Option<ClipboardContent> {
+    match blob {
+        Some(bytes) => match String::from_utf8(bytes.clone()) {
+            Ok(text) => Some(ClipboardContent::Text(text)),
+            Err(e) => {
+                log::warn!(
+                    "[copy_back] 纯文本格式 {} 非合法 UTF-8({} 字节),跳过不回填: {}",
+                    uti,
+                    bytes.len(),
+                    e.utf8_error()
+                );
+                None
+            }
+        },
+        None => {
+            log::warn!("[copy_back] 纯文本格式 {} blob 为 NULL,按空文本回填", uti);
+            Some(ClipboardContent::Text(String::new()))
+        }
+    }
+}
+
+/// 富文本 / HTML 共用的尽力解码:blob 按 UTF-8 lossy 解码,NULL 按空串。
+///
+/// lossy 而非 strict:预览/回填是尽力展示,坏字节替换 U+FFFD 优于整段报错
+/// (与 M2 rich/html 捕获时的 lossy 策略一致)。
+fn lossy_text(blob: &Option<Vec<u8>>) -> String {
+    String::from_utf8_lossy(blob.as_deref().unwrap_or(&[])).into_owned()
+}
+
+/// 图片格式行 → 图片内容(从磁盘读原图)。
+///
+/// - `file_path` 为空 → `Ok(None)`(该格式行没带图片路径,跳过)
+/// - 读盘成功 → `Ok(Some(ClipboardContent::Image))`
+/// - 读盘失败 → `Err`(给用户的失败说明文案,`assemble_contents` 据此置 `image_read_error`)
+fn image_content(
+    images_dir: &std::path::Path,
+    file_path: &Option<crate::clipboard::types::RelPath>,
+) -> Result<Option<ClipboardContent>, String> {
+    let Some(fp) = file_path else {
+        return Ok(None);
+    };
+    match read_image_content(images_dir, fp) {
+        Ok(content) => Ok(Some(content)),
+        Err(e) => {
+            log::warn!("[copy_back] 读图片 {} 失败,跳过: {}", fp, e.message);
+            Err(format!(
+                "图片文件 {} 读取失败: {}(磁盘图片可能已损坏/被清理)",
+                fp, e.message
+            ))
+        }
     }
 }
 
@@ -416,27 +493,29 @@ pub fn get_item_text(
 
 /// 回填:读 DB 多格式 → set 原子写回剪贴板。
 ///
-/// ⚠️ ClipboardContext 在 command 里现造一个(短生命周期,用完即弃)。
+/// 三步流程,自身写入标志只包住「写剪贴板」一步:
+/// 1. [`prepare_copy_back`]:读 DB + 组装待写入内容(还没碰剪贴板,不需要标志)
+/// 2. [`with_self_write_flag`] + [`write_back`]:先置标志再 set 写回;写回失败把标志清回去,
+///    防止用户下一次真实复制被误判成自身写入而漏捕获(体检 S1③)
+/// 3. [`finish_copy_back`]:更新 last_copied_at(失败只记日志,不影响已成功的回填)
+///
+/// ⚠️ ClipboardContext 在写回时现造一个(短生命周期,用完即弃)。
 /// 复制操作低频,每次回填新建 Context 无性能问题。
-/// ⚠️ 置位/失败清理统一走 [`with_self_write_flag`]:置位在写剪贴板之前
-/// (watcher 500ms 后轮询到变化时消费此标志);任何一步失败把标志清回去,
-/// 防止用户下一次真实复制被误判成自身写入而漏捕获(体检 S1③)。
+/// ⚠️ 自身写入标志:置位在写剪贴板之前,监听线程检测到剪贴板变化时消费此标志
+/// (macOS 是定时轮询,Windows 是系统事件);只有写回这一步失败才会清标志,
+/// 准备阶段的失败发生在置位之前,收尾阶段失败不影响标志。
 #[tauri::command]
 pub fn copy_back(
     state: State<'_, crate::AppState>,
     id: i64,
 ) -> Result<String, AppError> {
     let conn = state.db();
-    with_self_write_flag(state.self_write_flag(), || {
-        // ⚠️ ClipboardContext::new 必须在闭包里:它失败这条路径同样要清残留标志
-        let clipboard = ClipboardContext::new().map_err(|e| {
-            AppError::new(
-                codes::CLIPBOARD_WRITE_FAILED,
-                format!("创建 ClipboardContext 失败: {e}"),
-            )
-        })?;
-        copy_back_with_conn(&conn, &clipboard, id, state.images_dir())
-    })
+    // 准备阶段还没碰剪贴板,不需要自身写入标志
+    let prepared = prepare_copy_back(&conn, id, state.images_dir())?;
+    // 只有「写剪贴板」这一步在自身写入标志的保护内
+    let title = with_self_write_flag(state.self_write_flag(), || write_back(prepared))?;
+    log::info!("[copy_back] 条目 {id} 写回剪贴板成功");
+    Ok(finish_copy_back(&conn, id, title))
 }
 
 /// 存储统计核心逻辑(接 &Connection,可单测;命令层只做转发)。

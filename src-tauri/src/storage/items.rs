@@ -1558,6 +1558,29 @@ mod tests {
         let deleted = delete_all(&conn, &dir).unwrap();
         assert_eq!(deleted, 0, "空 DB 清空应返回 0");
     }
+
+    #[test]
+    fn delete_all_also_removes_pinned_items() {
+        // 清空历史的契约:置顶条目不豁免,连置顶一起删(否则清空后残留置顶条目)
+        let conn = db();
+        let dir = test_images_dir();
+        insert_or_update(&conn, "普通条目", &dir).unwrap();
+        insert_or_update(&conn, "置顶条目", &dir).unwrap();
+
+        // 前提:置顶其中一条成功,且确实计入了置顶数
+        let items_before = list(&conn, 10, 0, &dir, None).unwrap();
+        let pinned_id = items_before[0].id;
+        assert!(toggle_pin(&conn, pinned_id).unwrap(), "置顶应返回 true");
+        assert_eq!(count_pinned(&conn).unwrap(), 1, "前提:应有 1 条置顶");
+
+        let deleted = delete_all(&conn, &dir).unwrap();
+        assert_eq!(deleted, 2, "置顶条目不豁免,2 条应全部计入删除数");
+        assert_eq!(count_pinned(&conn).unwrap(), 0, "清空后置顶数应为 0");
+        assert!(
+            list(&conn, 10, 0, &dir, None).unwrap().is_empty(),
+            "清空后列表应为空"
+        );
+    }
 }
 
 #[cfg(test)]

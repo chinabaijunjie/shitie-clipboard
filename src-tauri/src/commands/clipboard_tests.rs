@@ -107,9 +107,11 @@ fn test_images_dir() -> std::path::PathBuf {
 
     #[test]
     fn copy_back_nonexistent_returns_not_found() {
+        // 条目不存在在准备阶段(prepare_copy_back,还没碰剪贴板)就报错
         let conn = init_db_in_memory().unwrap();
-        let clipboard = ClipboardContext::new().expect("ClipboardContext");
-        let err = copy_back_with_conn(&conn, &clipboard, 9999, &test_images_dir()).unwrap_err();
+        let err = prepare_copy_back(&conn, 9999, &test_images_dir())
+            .err()
+            .expect("不存在的 id 应返回 Err");
         assert_eq!(err.code, codes::NOT_FOUND);
     }
 
@@ -516,8 +518,54 @@ fn test_images_dir() -> std::path::PathBuf {
         assert_eq!(updated.copy_count, 1, "copy_count 不应变(回填不加 count)");
     }
 
-    // ===== with_self_write_flag 测试(失败清标志,防监听线程把用户下次复制误判成自身写入) =====
-    // ⚠️ 所有用例不触碰 clipboard.set:闭包只碰内存标志 / 走不存在 id 在写之前就返回。
+    // ===== finish_copy_back 测试(写剪贴板成功后的收尾:UPDATE 失败只记日志) =====
+
+    #[test]
+    fn finish_copy_back_returns_title_when_update_fails() {
+        // 剪贴板已写成功的前提下,UPDATE last_copied_at 失败只记 error 日志:
+        // finish 原样返回 title、不 panic(报错会让前端把成功回填当失败)
+        let conn = db_with_sample_data();
+        let dir = test_images_dir();
+        let list = list_items_with_conn(&conn, 50, &dir, None).unwrap();
+        let id = list[0].id;
+
+        // 前提:把表改名,让 UPDATE 真的失败(no such table)
+        conn.execute(
+            "ALTER TABLE clipboard_items RENAME TO clipboard_items_renamed",
+            [],
+        )
+        .unwrap();
+        assert!(
+            update_last_copied_at(&conn, id).is_err(),
+            "前提:表改名后 UPDATE last_copied_at 应失败"
+        );
+
+        let title = finish_copy_back(&conn, id, "标题".to_string());
+        assert_eq!(title, "标题", "UPDATE 失败也应原样返回 title");
+    }
+
+    #[test]
+    fn finish_copy_back_updates_last_copied_at() {
+        // 健康路径:finish 更新 last_copied_at,该条排到列表最前,并原样返回标题
+        let conn = db_with_sample_data();
+        let dir = test_images_dir();
+        let before = list_items_with_conn(&conn, 50, &dir, None).unwrap();
+        assert_eq!(before[0].title, "第三条");
+        let first_id = before[2].id; // 第一条(最旧)
+
+        // 等过最后一条插入的毫秒时间戳再收尾,避免更新值与第三条同毫秒打平(排序不确定)
+        std::thread::sleep(std::time::Duration::from_millis(15));
+
+        let title = finish_copy_back(&conn, first_id, "第一条".to_string());
+
+        assert_eq!(title, "第一条", "应原样返回标题");
+        let after = list_items_with_conn(&conn, 50, &dir, None).unwrap();
+        assert_eq!(after[0].id, first_id, "回填收尾后该条应排到最前");
+    }
+
+    // ===== 自身写入标志测试(失败清标志,防监听线程把用户下次复制误判成自身写入) =====
+    // ⚠️ 所有用例不触碰 clipboard.set:标志只包住 write_back(写系统剪贴板)一步,
+    // 闭包只碰内存标志;条目不存在的失败发生在 prepare 阶段(标志之外),全程不碰标志。
 
     #[test]
     fn self_write_flag_set_before_action_runs() {
@@ -554,23 +602,6 @@ fn test_images_dir() -> std::path::PathBuf {
         });
         assert!(result.is_err(), "应原样透传 action 的错误");
         assert!(!flag.load(Ordering::SeqCst), "失败后标志应清回 false");
-    }
-
-    #[test]
-    fn self_write_flag_cleared_when_copy_back_item_missing() {
-        // 真走一遍回填失败路径:内存 DB + 真 ClipboardContext + 不存在的 id
-        // (copy_back_with_conn 在写剪贴板之前就返回 NOT_FOUND,不会碰系统剪贴板)
-        let conn = init_db_in_memory().unwrap();
-        let clipboard = ClipboardContext::new().expect("ClipboardContext");
-        let flag = AtomicBool::new(false);
-
-        let result = with_self_write_flag(&flag, || {
-            copy_back_with_conn(&conn, &clipboard, 9999, &test_images_dir())
-        });
-
-        let err = result.unwrap_err();
-        assert_eq!(err.code, codes::NOT_FOUND, "错误口径不变");
-        assert!(!flag.load(Ordering::SeqCst), "回填失败后标志应清回 false,不残留");
     }
 
     #[test]
@@ -624,5 +655,18 @@ fn test_images_dir() -> std::path::PathBuf {
             effective_list_limit(&mutex, Some(7)).unwrap(),
             7,
             "显式 limit 优先于设置"
+        );
+    }
+
+    #[test]
+    fn effective_list_limit_positive_max_items_is_used() {
+        // max_items > 0 且前端不传 limit → 直接用 max_items(不走默认 50)
+        let mut s = Settings::default();
+        s.max_items = 120;
+        let mutex = Mutex::new(s);
+        assert_eq!(
+            effective_list_limit(&mutex, None).unwrap(),
+            120,
+            "max_items=120 应用 120,而非默认 50"
         );
     }

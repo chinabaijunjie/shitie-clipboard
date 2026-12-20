@@ -158,4 +158,38 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
     expect(screen.getByText('删除失败:后端炸了')).toBeInTheDocument()
     expect(screen.queryByText('置顶条目不能删除，先按 P 取消置顶')).toBeNull()
   })
+
+  // 契约:错误提示 3 秒自动清除,但每条新提示必须重新计时——
+  // 若第一条提示的定时器不清掉,它会在 3 秒整点把后一条刚显示的提示提前清掉。
+  // 真实定时器 + 宽余量窗口:B 在 t≈1s 触发,B 的窗口断言在 t≈3.6s
+  // (A 的 3 秒已过、B 的 3 秒未到),最终清除断言在 t≈4.4s(B 的 3 秒已过)。
+  it('F-12:第二条错误提示不会被第一条的定时器提前清掉(新提示重新计时,3 秒后才清除)', async () => {
+    const user = userEvent.setup()
+    fakeBackend.state.items = pinnedPlusTwo()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+
+    // 错误 A(t≈0):置顶条目按 ⌫ → 前端预判的置顶提示
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('置顶甲')
+    await user.keyboard('{Backspace}')
+    expect(screen.getByText('置顶条目不能删除，先按 P 取消置顶')).toBeInTheDocument()
+
+    // 隔 1 秒(远小于 3 秒)触发错误 B:换一条文案
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('普通乙')
+    fakeBackend.state.nextDeleteError = new InvokeError('INTERNAL_ERROR', '后端炸了')
+    await user.keyboard('{Backspace}')
+    await waitFor(() => expect(screen.getByText('删除失败:后端炸了')).toBeInTheDocument())
+    expect(screen.queryByText('置顶条目不能删除，先按 P 取消置顶')).toBeNull()
+
+    // A 的 3 秒已到、B 的 3 秒未到的窗口里:B 仍在显示
+    await new Promise((resolve) => setTimeout(resolve, 2600))
+    expect(screen.getByText('删除失败:后端炸了')).toBeInTheDocument()
+
+    // 过了 B 的 3 秒:清除
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect(screen.queryByText('删除失败:后端炸了')).toBeNull()
+  }, 15000)
 })

@@ -221,4 +221,28 @@ describe('SpotlightPanel 选中跟随(WP-2:选中状态为条目 id)', () => {
     expect(selectedRowIndex()).toBe(0)
     expect(selectedRowTitle()).toBe('图片乙')
   })
+
+  // 搜索 0 结果只是把选中行暂时藏掉:选中 id 在空列表期间原样保留(回落规则对空列表不动),
+  // Esc 清空搜索列表恢复后,选中的还是原来那条。钉现状口径。
+  it('选中第二条 → 搜索不存在的词(0 结果)→ Esc 清空搜索 → 选中的仍是第二条', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+
+    await user.keyboard('{ArrowDown}')
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('第二条')
+
+    await user.click(getSearchInput())
+    await user.keyboard('不存在的词')
+    await screen.findByText('0 条结果')
+    // 0 结果:列表行被清空,选中 id 原样保留(不落第 0 条)
+    expect(document.querySelectorAll('li[data-index]')).toHaveLength(0)
+
+    // Esc:搜索框聚焦且有词 → 清空搜索 + 失焦,列表回退全量
+    await user.keyboard('{Escape}')
+    await screen.findByText('已加载全部 3 条')
+    expect(selectedRowIndex()).toBe(1)
+    expect(selectedRowTitle()).toBe('第二条')
+  })
 })

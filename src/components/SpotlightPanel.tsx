@@ -22,6 +22,7 @@ import { hideWindow } from '@core/window'
 import { APP_VERSION } from '@core/constants'
 import { cn } from '@lib/utils'
 import { useClipboardItems } from '@hooks/useClipboardItems'
+import { useWatcherStopped } from '@hooks/useWatcherStopped'
 import { useItemFullText } from '@hooks/useItemFullText'
 import { ClipboardList } from '@components/ClipboardList'
 import { ItemPreviewPanel } from '@components/ItemPreviewPanel'
@@ -57,11 +58,57 @@ export function statusIndicator(probe: ProbeStatus, watcherStopped: boolean): St
   return { kind: 'timeout', label: '连接超时' }
 }
 
+/** 右上角状态位(纯展示):四种 kind 的长相各写一支,文案统一取 status.label。 */
+function StatusIndicatorView({ status }: { status: StatusIndicator }) {
+  switch (status.kind) {
+    case 'ready':
+      return (
+        <span
+          className="h-[7px] w-[7px] rounded-full"
+          style={{
+            backgroundColor: 'hsl(var(--status-ready))',
+            boxShadow: '0 0 6px hsl(var(--status-ready) / 0.6)',
+          }}
+          title={status.label}
+        />
+      )
+    case 'checking':
+      return <span className="text-[10px] text-text-tertiary">{status.label}</span>
+    case 'timeout':
+      return (
+        <span
+          className="h-[7px] w-[7px] rounded-full bg-destructive"
+          title={status.label}
+        />
+      )
+    case 'stopped':
+      /* 监听已停止 —— 红点(与连接超时同款)+ 一行红字提示 */
+      return (
+        <>
+          <span
+            className="h-[7px] w-[7px] rounded-full bg-destructive"
+            title={status.label}
+          />
+          <span
+            className="text-[10px] text-destructive"
+            role="status"
+            title={status.label}
+          >
+            {status.label}
+          </span>
+        </>
+      )
+  }
+}
+
 /** 探活超时(ms) */
 const PROBE_TIMEOUT_MS = 5000
 
 /** 置顶条目删除拦截提示(体检 I2:置顶条目不允许删除)。前端预判与后端 ITEM_PINNED 兜底显示同一句 */
 const PINNED_DELETE_HINT = '置顶条目不能删除，先按 P 取消置顶'
+
+/** 操作错误提示的自动清除时间(ms) */
+const ACTION_ERROR_MS = 3000
 
 /**
  * 删除失败的错误是否为「条目已置顶」(存储层兜底返回 ITEM_PINNED)。
@@ -100,7 +147,9 @@ interface SpotlightPanelProps {
 }
 
 export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
-  const { items, loading, error, total, hasMore, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, moveToFront, togglePin, watcherStopped } = useClipboardItems()
+  const { items, loading, error, total, hasMore, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, moveToFront, togglePin } = useClipboardItems()
+  // 监听线程是否已停止:应用级状态(useWatcherStopped 模块级闩锁),不随本面板卸载丢失
+  const watcherStopped = useWatcherStopped()
   // 选中状态只存「条目 id」(WP-2 体检 I3):列表重排(置顶/回填前置/新条目插入/删除)时,
   // 选中的自然是同一条;null = 从未选中。
   const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -128,10 +177,20 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     }
   }, [hasMore, loadingMore, loadMore])
 
-  /** 设置操作错误(回填/删除失败时),3 秒后自动清除 */
+  const actionErrorTimerRef = useRef<number | null>(null)
+  /** 设置操作错误(回填/删除/置顶失败时),ACTION_ERROR_MS 后自动清除。新提示顶替旧提示并重新计时——
+   *  必须先清旧定时器,否则旧提示的定时器会把新提示提前清掉。 */
   const showActionError = useCallback((msg: string) => {
     setActionError(msg)
-    window.setTimeout(() => setActionError(null), 3000)
+    if (actionErrorTimerRef.current !== null) window.clearTimeout(actionErrorTimerRef.current)
+    actionErrorTimerRef.current = window.setTimeout(() => {
+      actionErrorTimerRef.current = null
+      setActionError(null)
+    }, ACTION_ERROR_MS)
+  }, [])
+  // 卸载时清定时器,避免卸载后还 setState
+  useEffect(() => () => {
+    if (actionErrorTimerRef.current !== null) window.clearTimeout(actionErrorTimerRef.current)
   }, [])
 
   // 探活:M0 遗留逻辑,列表加载成功即代表后端就绪
@@ -214,9 +273,9 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
         showActionError(PINNED_DELETE_HINT)
         return
       }
-      // 邻居要在调 deleteItem 之前从列表里取好:优先它下面那条;
-      // 它是最后一条 → 取它上面那条;删空了 → null。删除失败(含置顶拦截)时选中不动。
-      const neighborId = items[index + 1]?.id ?? (index > 0 ? (items[index - 1]?.id ?? null) : null)
+      // 邻居要在调 deleteItem 之前从列表里取好:优先它下面那条;它是最后一条 → 上面那条;
+      // 删空 → 无选中(下标 -1 取不到条目,自然落到 null)。删除失败(含置顶拦截)时选中不动。
+      const neighborId = items[index + 1]?.id ?? items[index - 1]?.id ?? null
       try {
         await deleteItem(item.id)
         setSelectedId(neighborId)
@@ -360,38 +419,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
           >
             <Settings className="h-3.5 w-3.5" aria-hidden />
           </button>
-          {status.kind === 'ready' ? (
-            <span
-              className="h-[7px] w-[7px] rounded-full"
-              style={{
-                backgroundColor: 'hsl(var(--status-ready))',
-                boxShadow: '0 0 6px hsl(var(--status-ready) / 0.6)',
-              }}
-              title="后端就绪"
-            />
-          ) : status.kind === 'checking' ? (
-            <span className="text-[10px] text-text-tertiary">连接中…</span>
-          ) : status.kind === 'timeout' ? (
-            <span
-              className="h-[7px] w-[7px] rounded-full bg-destructive"
-              title="连接超时"
-            />
-          ) : (
-            /* WP-4b:监听已停止 —— 红点(与连接超时同款)+ 一行红字提示 */
-            <>
-              <span
-                className="h-[7px] w-[7px] rounded-full bg-destructive"
-                title={WATCHER_STOPPED_LABEL}
-              />
-              <span
-                className="text-[10px] text-destructive"
-                role="status"
-                title={WATCHER_STOPPED_LABEL}
-              >
-                {WATCHER_STOPPED_LABEL}
-              </span>
-            </>
-          )}
+          <StatusIndicatorView status={status} />
         </div>
       </div>
 
