@@ -26,6 +26,7 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { SpotlightPanel } from '@components/SpotlightPanel'
+import { InvokeError } from '@core/api'
 import type { ClipboardItem } from '@core/types'
 
 // ============================================================
@@ -56,7 +57,9 @@ const fakeBackend = vi.hoisted(() => {
   const state: {
     items: Item[]
     calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }>
-  } = { items: [], calls: [] }
+    /** 测试塞进来的「下一次 delete_item 的拒绝错误」;null = 正常删除。用完即清空(hoisted 工厂里拿不到导入,错误对象由测试用真实 InvokeError 构造后塞入) */
+    nextDeleteError: unknown
+  } = { items: [], calls: [], nextDeleteError: null }
 
   /** list_items 的 kinds 口径(照 useClipboardItems.ts:239-244 的过滤实现) */
   function matchesKinds(item: Item, kinds: string[]): boolean {
@@ -97,6 +100,12 @@ const fakeBackend = vi.hoisted(() => {
         return { items: result, total: result.length }
       }
       case 'delete_item': {
+        // WP-1:测试可指定下一次删除以某个错误拒绝(兜底路径用);用完即清空,防泄漏到后续调用
+        if (state.nextDeleteError !== null) {
+          const err = state.nextDeleteError
+          state.nextDeleteError = null
+          throw err
+        }
         const id = args?.id
         state.items = state.items.filter((it) => it.id !== id)
         return null
@@ -130,7 +139,10 @@ vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async () => () => {}),
 }))
 
-vi.mock('@core/api', () => ({
+// WP-1 改动:保留 @core/api 的真实导出(InvokeError / InvokeErrorCode 等),只替换 call——
+// 否则组件里的 InvokeError 是 undefined,instanceof 判别走不通(兜底路径用例需要真类)
+vi.mock('@core/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@core/api')>()),
   call: async (cmd: string, args?: Record<string, unknown>) => fakeBackend.handle(cmd, args),
 }))
 
@@ -215,6 +227,7 @@ async function settleMountDebounce(): Promise<void> {
 beforeEach(() => {
   fakeBackend.state.items = threeTextItems()
   fakeBackend.state.calls = []
+  fakeBackend.state.nextDeleteError = null
 })
 
 // ClipboardList 选中变化时会调 scrollIntoView(ClipboardList.tsx:55);happy-dom 已实现该方法,无需打桩。
@@ -457,5 +470,139 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端,钉住现状)', (
     expect(searchArgs['query']).toBe('丙')
     expect(searchArgs).not.toHaveProperty('kinds')
     expect(await screen.findByText('图片丙', { selector: 'li span' })).toBeInTheDocument()
+  })
+})
+
+// ============================================================
+// WP-1 前端轮新增:置顶条目不可删除(前端预判拦截 + 后端 ITEM_PINNED 兜底同一句)
+// 文案常量(组件里 PINNED_DELETE_HINT)的原文断言一字不差:
+//   「置顶条目不能删除，先按 P 取消置顶」
+// ============================================================
+
+/** WP-1 夹具:一条置顶 + 两条未置顶。
+ *  置顶甲的 lastCopiedAt 最小 → 按 P 取消置顶后按 lastCopiedAt 重排为 [普通乙, 普通丙, 置顶甲],
+ *  顺序确定(选中串条是 I3 现状,WP-2 才修,所以用例里取消置顶后要用方向键重新走到它)。 */
+function pinnedPlusTwo(): ClipboardItem[] {
+  return [
+    makeItem(1, '置顶甲', { pinned: true, pinnedAt: 1728800001000, lastCopiedAt: 1728800000100 }),
+    makeItem(2, '普通乙', { lastCopiedAt: 1728800000300 }),
+    makeItem(3, '普通丙', { lastCopiedAt: 1728800000200 }),
+  ]
+}
+
+describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', () => {
+  // 新行为(WP-1 前端轮):选中置顶条目按 ⌫ → 前端预判拦截,不发 delete_item,底栏给人话提示
+  it('选中置顶条目按 ⌫:delete_item 不被调用,底栏出现置顶提示原文,列表行数不变', async () => {
+    const user = userEvent.setup()
+    fakeBackend.state.items = pinnedPlusTwo()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    // 从无选中 -1 按 ↓ 选中第 0 行(置顶条;假后端 sorted() 置顶优先)
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('置顶甲')
+
+    await user.keyboard('{Backspace}')
+    // 预判拦截:请求根本没发出去
+    expect(callsOf('delete_item')).toHaveLength(0)
+    // 底栏是置顶提示原文,不是后端技术话
+    expect(screen.getByText('置顶条目不能删除，先按 P 取消置顶')).toBeInTheDocument()
+    expect(screen.queryByText(/删除失败/)).toBeNull()
+    // 列表行数不变
+    expect(document.querySelectorAll('li[data-index]')).toHaveLength(3)
+  })
+
+  // 新行为(WP-1 前端轮):Delete 键与 ⌫ 同一套拦截
+  it('选中置顶条目按 Delete:delete_item 不被调用,底栏出现置顶提示原文,列表行数不变', async () => {
+    const user = userEvent.setup()
+    fakeBackend.state.items = pinnedPlusTwo()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('置顶甲')
+
+    await user.keyboard('{Delete}')
+    expect(callsOf('delete_item')).toHaveLength(0)
+    expect(screen.getByText('置顶条目不能删除，先按 P 取消置顶')).toBeInTheDocument()
+    expect(screen.queryByText(/删除失败/)).toBeNull()
+    expect(document.querySelectorAll('li[data-index]')).toHaveLength(3)
+  })
+
+  // 新行为(WP-1 前端轮):兜底路径——未置顶条目、后端仍以 ITEM_PINNED 拒绝 → 同一句人话,不是「删除失败:…」
+  it('未置顶条目、后端以 ITEM_PINNED 拒绝:delete_item 发出了,但底栏是置顶提示原文而非「删除失败:…」', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('第一条')
+
+    // 假后端下一次 delete_item 以真实 InvokeError 拒绝(模拟存储层兜底拦下置顶删除)
+    fakeBackend.state.nextDeleteError = new InvokeError(
+      'ITEM_PINNED',
+      '条目 1 已置顶,请先取消置顶再删除',
+    )
+    await user.keyboard('{Backspace}')
+    // 请求确实发出去了(这是兜底路径,不是预判)
+    await waitFor(() => expect(callsOf('delete_item')).toHaveLength(1))
+    // 但底栏显示的是与预判同一句人话
+    expect(screen.getByText('置顶条目不能删除，先按 P 取消置顶')).toBeInTheDocument()
+    expect(screen.queryByText(/删除失败/)).toBeNull()
+    // 后端拦下删除 → 列表行数不变
+    expect(document.querySelectorAll('li[data-index]')).toHaveLength(3)
+  })
+
+  // 新行为(WP-1 前端轮):置顶不是死刑——按 P 取消置顶后同一行可以正常删
+  // 现状提醒(体检 I3,WP-2 才修):按 P 后选中会串到重排后同下标的别的条目,
+  // 所以取消置顶后要用方向键重新走到目标行再删(夹具 lastCopiedAt 已让重排顺序确定)。
+  it('置顶条目按 P 取消置顶、方向键重新走到它、再按 ⌫:delete_item 收到它的 id,列表少一行', async () => {
+    const user = userEvent.setup()
+    fakeBackend.state.items = pinnedPlusTwo()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    // 选中第 0 行 = 置顶甲
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('置顶甲')
+
+    // P → toggle_pin 取消置顶;重排为 [普通乙, 普通丙, 置顶甲],selectedIndex 不动 → 选中串到「普通乙」(I3 现状)
+    await user.keyboard('p')
+    await waitFor(() => expect(callsOf('toggle_pin')).toHaveLength(1))
+    await waitFor(() => expect(selectedRowTitle()).toBe('普通乙'))
+
+    // 方向键重新走到置顶甲:当前下标 0 → ↓ → 1(普通丙)→ ↓ → 2(置顶甲)
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('普通丙')
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('置顶甲')
+
+    // 此时它是未置顶条目 → 正常删除
+    await user.keyboard('{Backspace}')
+    await waitFor(() => expect(callsOf('delete_item')).toHaveLength(1))
+    expect(callsOf('delete_item')[0]?.args).toEqual({ id: 1 })
+    expect(document.querySelectorAll('li[data-index]')).toHaveLength(2)
+  })
+
+  // 新行为(WP-1 前端轮):非 ITEM_PINNED 的删除失败仍走存量口径「删除失败:<后端 message>」
+  it('未置顶条目、后端以 INTERNAL_ERROR 拒绝:底栏仍是「删除失败:<后端 message>」', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('第一条')
+
+    fakeBackend.state.nextDeleteError = new InvokeError('INTERNAL_ERROR', '后端炸了')
+    await user.keyboard('{Backspace}')
+    await waitFor(() => expect(callsOf('delete_item')).toHaveLength(1))
+    // 存量行为保持:后端 message 原样拼进「删除失败:」
+    expect(screen.getByText('删除失败:后端炸了')).toBeInTheDocument()
+    expect(screen.queryByText('置顶条目不能删除，先按 P 取消置顶')).toBeNull()
   })
 })

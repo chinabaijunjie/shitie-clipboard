@@ -17,7 +17,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Settings, Search, Type, FileText, Image as ImageIcon, Layers, Link2, FileCode } from 'lucide-react'
 
-import { call } from '@core/api'
+import { call, InvokeError, InvokeErrorCode } from '@core/api'
 import { hideWindow } from '@core/window'
 import { APP_VERSION } from '@core/constants'
 import { cn } from '@lib/utils'
@@ -30,6 +30,17 @@ type ProbeStatus = 'checking' | 'ready' | 'timeout'
 
 /** 探活超时(ms) */
 const PROBE_TIMEOUT_MS = 5000
+
+/** 置顶条目删除拦截提示(体检 I2:置顶条目不允许删除)。前端预判与后端 ITEM_PINNED 兜底显示同一句 */
+const PINNED_DELETE_HINT = '置顶条目不能删除，先按 P 取消置顶'
+
+/**
+ * 删除失败的错误是否为「条目已置顶」(存储层兜底返回 ITEM_PINNED)。
+ * 抽成小纯函数:instanceof 判别不散落在 handler 里。
+ */
+function isPinnedDeleteError(e: unknown): boolean {
+  return e instanceof InvokeError && e.code === InvokeErrorCode.ITEM_PINNED
+}
 
 /** 类型筛选 tag 配置
  *  filter 值:content_kind 直接用名称;子类型用 'subtype:link' / 'subtype:markdown' */
@@ -157,10 +168,20 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     async (index: number) => {
       const item = items[index]
       if (!item) return
+      // 置顶条目不允许删除(体检 I2):前端预判拦截,不发请求
+      if (item.pinned) {
+        showActionError(PINNED_DELETE_HINT)
+        return
+      }
       try {
         await deleteItem(item.id)
       } catch (e) {
         console.error('[delete] 失败:', e)
+        // 后端兜底:存储层仍拦下置顶删除(ITEM_PINNED)→ 与预判同一句人话
+        if (isPinnedDeleteError(e)) {
+          showActionError(PINNED_DELETE_HINT)
+          return
+        }
         showActionError(`删除失败:${e instanceof Error ? e.message : String(e)}`)
       }
     },
