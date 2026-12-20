@@ -13,6 +13,7 @@
 
 use clipboard_rs::{Clipboard, ClipboardContent, ClipboardContext};
 use rusqlite::Connection;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::State;
 
 use crate::clipboard::{title, uti};
@@ -116,6 +117,23 @@ fn truncate_chars(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
+/// 执行一次自身写入:先置标志,action 失败时把标志清回去。
+///
+/// 标志必须在写剪贴板**之前**置位(监听线程轮询到变化时消费它),所以失败只能在事后清;
+/// 不清的话监听线程会把用户下一次真实复制误判成自身写入而跳过(体检 S1③),
+/// 该次复制不进历史且无任何提示。
+pub fn with_self_write_flag<T>(
+    flag: &AtomicBool,
+    action: impl FnOnce() -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    flag.store(true, Ordering::SeqCst);
+    let result = action();
+    if result.is_err() {
+        flag.store(false, Ordering::SeqCst);
+    }
+    result
+}
+
 /// 回填:读 DB 该条所有格式 → 组装 Vec<ClipboardContent> → set 原子写回剪贴板。
 ///
 /// M2 多格式回填:把该 item 所有存下来的格式都写回(保留 Word 富文本格式等)。
@@ -215,11 +233,29 @@ fn assemble_contents(
         };
         match white_uti {
             crate::clipboard::types::WhitelistUti::PlainText => {
-                if let Ok(text) = String::from_utf8(blob.clone().unwrap_or_default()) {
-                    if title.is_empty() {
-                        title.clone_from(&text);
+                match blob {
+                    Some(bytes) => match String::from_utf8(bytes.clone()) {
+                        Ok(text) => {
+                            if title.is_empty() {
+                                title.clone_from(&text);
+                            }
+                            contents.push(ClipboardContent::Text(text));
+                        }
+                        Err(e) => {
+                            // ⚠️ 只写 uti/字节数/错误位置,不写内容本身(内容可能敏感)
+                            log::warn!(
+                                "[copy_back] 纯文本格式 {} 非合法 UTF-8({} 字节),跳过不回填: {}",
+                                uti_str,
+                                bytes.len(),
+                                e.utf8_error()
+                            );
+                        }
+                    },
+                    None => {
+                        // 已知缺口:blob 为 NULL 仍按空文本推入(可能回填出空白);是否改成跳过该格式尚未决定
+                        log::warn!("[copy_back] 纯文本格式 {} blob 为 NULL,按空文本回填", uti_str);
+                        contents.push(ClipboardContent::Text(String::new()));
                     }
-                    contents.push(ClipboardContent::Text(text));
                 }
             }
             crate::clipboard::types::WhitelistUti::Rich => {
@@ -372,23 +408,25 @@ pub fn get_item_text(
 ///
 /// ⚠️ ClipboardContext 在 command 里现造一个(短生命周期,用完即弃)。
 /// 复制操作低频,每次回填新建 Context 无性能问题。
-/// ⚠️ 写剪贴板前置 self_write 标志,watcher 会跳过这次自身写入(防反馈循环)。
+/// ⚠️ 置位/失败清理统一走 [`with_self_write_flag`]:置位在写剪贴板之前
+/// (watcher 500ms 后轮询到变化时消费此标志);任何一步失败把标志清回去,
+/// 防止用户下一次真实复制被误判成自身写入而漏捕获(体检 S1③)。
 #[tauri::command]
 pub fn copy_back(
     state: State<'_, crate::AppState>,
     id: i64,
 ) -> Result<String, AppError> {
-    // 先置标志(必须在 set 前;watcher 500ms 后轮询到变化时消费此标志)
-    state.mark_self_write();
-
     let conn = state.db();
-    let clipboard = ClipboardContext::new().map_err(|e| {
-        AppError::new(
-            codes::CLIPBOARD_WRITE_FAILED,
-            format!("创建 ClipboardContext 失败: {e}"),
-        )
-    })?;
-    copy_back_with_conn(&conn, &clipboard, id, state.images_dir())
+    with_self_write_flag(state.self_write_flag(), || {
+        // ⚠️ ClipboardContext::new 必须在闭包里:它失败这条路径同样要清残留标志
+        let clipboard = ClipboardContext::new().map_err(|e| {
+            AppError::new(
+                codes::CLIPBOARD_WRITE_FAILED,
+                format!("创建 ClipboardContext 失败: {e}"),
+            )
+        })?;
+        copy_back_with_conn(&conn, &clipboard, id, state.images_dir())
+    })
 }
 
 /// 存储统计(设置面板「存储」模块用)。

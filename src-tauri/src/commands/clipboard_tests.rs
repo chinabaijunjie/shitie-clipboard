@@ -3,6 +3,7 @@ use super::*;
     use crate::clipboard::uti;
     use crate::models::{ClipboardItem, ContentKind};
     use crate::storage::init_db_in_memory;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn db_with_sample_data() -> Connection {
         let conn = init_db_in_memory().expect("内存 DB");
@@ -417,6 +418,31 @@ fn test_images_dir() -> std::path::PathBuf {
         assert_eq!(result.title, "文本内容", "title 取首个有效格式的值");
     }
 
+    #[test]
+    fn assemble_plain_text_invalid_utf8_is_skipped() {
+        // 纯文本内容不是合法 UTF-8 → warn 日志 + 跳过,不推入 contents(不回填坏字节)
+        let formats = [text_row(uti::UTI_PLAIN_TEXT, &[0xff, 0xfe, 0xfd])];
+        let result = assemble_contents(&formats, &test_images_dir());
+
+        assert!(result.contents.is_empty(), "非 UTF-8 纯文本应跳过,不进 contents");
+        assert!(result.title.is_empty(), "跳过的格式不应贡献 title");
+    }
+
+    #[test]
+    fn assemble_plain_text_null_blob_yields_empty_text() {
+        // 已知缺口:纯文本 blob 为 NULL → 仍推入 Text("")(可能回填出空白);
+        // 是否改成「跳过这个格式」尚未决定,此用例守护当前行为,决定变更时需同步改此用例
+        let formats: [items::FormatRow; 1] = [(uti::UTI_PLAIN_TEXT.to_string(), None, None)];
+        let result = assemble_contents(&formats, &test_images_dir());
+
+        assert_eq!(result.contents.len(), 1, "NULL blob 应恰好产出 1 个 content");
+        match &result.contents[0] {
+            ClipboardContent::Text(t) => assert_eq!(t, "", "应为空串文本"),
+            _ => panic!("NULL blob 应产出 Text 变体"),
+        }
+        assert!(result.title.is_empty(), "空文本不改变 title(原行为 title 保持空串)");
+    }
+
     // ===== truncate_chars 测试(v2.0.1 崩溃修复回归) =====
 
     /// 回归用例:v2.0.0 的 `&s[..40]` 在此输入上 panic(32 个汉字 = 96 字节,
@@ -488,4 +514,61 @@ fn test_images_dir() -> std::path::PathBuf {
         let after = list_items_with_conn(&conn, 50, &dir, None).unwrap();
         let updated = after.iter().find(|i| i.id == target_id).unwrap();
         assert_eq!(updated.copy_count, 1, "copy_count 不应变(回填不加 count)");
+    }
+
+    // ===== with_self_write_flag 测试(失败清标志,防监听线程把用户下次复制误判成自身写入) =====
+    // ⚠️ 所有用例不触碰 clipboard.set:闭包只碰内存标志 / 走不存在 id 在写之前就返回。
+
+    #[test]
+    fn self_write_flag_set_before_action_runs() {
+        // 置位必须发生在 action 运行之前(标志先于写剪贴板存在)
+        let flag = AtomicBool::new(false);
+        let result = with_self_write_flag(&flag, || {
+            assert!(
+                flag.load(Ordering::SeqCst),
+                "闭包运行时标志应已置位(set 必须先于 action)"
+            );
+            Ok(())
+        });
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn self_write_flag_kept_when_action_succeeds() {
+        // 成功后标志保持 true,留给监听线程消费(swap 一次性消费语义)
+        let flag = AtomicBool::new(false);
+        let result = with_self_write_flag(&flag, || Ok("标题"));
+        assert_eq!(result.unwrap(), "标题");
+        assert!(
+            flag.load(Ordering::SeqCst),
+            "成功后标志仍应为 true(留给监听线程消费)"
+        );
+    }
+
+    #[test]
+    fn self_write_flag_cleared_when_action_fails() {
+        // action 失败 → 返回 Err 且标志清回 false(不残留,否则用户下次真实复制被跳过)
+        let flag = AtomicBool::new(false);
+        let result = with_self_write_flag(&flag, || -> Result<(), AppError> {
+            Err(AppError::internal("x"))
+        });
+        assert!(result.is_err(), "应原样透传 action 的错误");
+        assert!(!flag.load(Ordering::SeqCst), "失败后标志应清回 false");
+    }
+
+    #[test]
+    fn self_write_flag_cleared_when_copy_back_item_missing() {
+        // 真走一遍回填失败路径:内存 DB + 真 ClipboardContext + 不存在的 id
+        // (copy_back_with_conn 在写剪贴板之前就返回 NOT_FOUND,不会碰系统剪贴板)
+        let conn = init_db_in_memory().unwrap();
+        let clipboard = ClipboardContext::new().expect("ClipboardContext");
+        let flag = AtomicBool::new(false);
+
+        let result = with_self_write_flag(&flag, || {
+            copy_back_with_conn(&conn, &clipboard, 9999, &test_images_dir())
+        });
+
+        let err = result.unwrap_err();
+        assert_eq!(err.code, codes::NOT_FOUND, "错误口径不变");
+        assert!(!flag.load(Ordering::SeqCst), "回填失败后标志应清回 false,不残留");
     }

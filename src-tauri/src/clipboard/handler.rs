@@ -117,7 +117,7 @@ impl ClipboardHandler for ClipboardChangeHandler {
         // 0. 消费自身写入标志:copy_back 刚写过剪贴板,这次变化是自身写入,跳过。
         //    (防反馈循环:copy_back set → changeCount 变 → watcher 捕获 → copy_count 虚高)
         if self.consume_self_write() {
-            log::debug!("[clipboard] 跳过自身写入(copy_back 触发)");
+            log::info!("[clipboard] 跳过自身写入(copy_back 触发)");
             return;
         }
 
