@@ -5,52 +5,12 @@
 //! 格式行用绑定参数插,`data_blob` 绑 NULL(`None::<Vec<u8>>`),不用 SQL 字面量 `''`
 //! (字面量存成 TEXT,读 blob 时类型不匹配)。
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 
 use rusqlite::{params, Connection};
 
 use super::*;
 use crate::storage::{init_db_in_memory, init_db_in_memory_v1};
-
-/// 极小临时文件守卫:在系统临时目录下建文件,Drop 时删。
-/// 不建子目录、不另写临时目录助手。
-struct TempFileGuard {
-    path: PathBuf,
-}
-
-impl TempFileGuard {
-    fn create(bytes: &[u8]) -> Self {
-        // 进程号 + 纳秒时间戳 + 序号,保证同进程内连续建文件也不重名
-        static SEQ: AtomicUsize = AtomicUsize::new(0);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("系统时间早于 UNIX_EPOCH")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "shitie-v6-{}-{}-{}.png",
-            std::process::id(),
-            nanos,
-            SEQ.fetch_add(1, Ordering::Relaxed),
-        ));
-        std::fs::write(&path, bytes).expect("写临时图片文件失败");
-        TempFileGuard { path }
-    }
-
-    /// file_path 列存相对路径,这里只取文件名。
-    fn name(&self) -> &str {
-        self.path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .expect("临时文件名非 UTF-8")
-    }
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
 
 /// 插一条条目,返回 item id。
 fn insert_item(conn: &Connection) -> i64 {
@@ -94,7 +54,7 @@ fn conn_at_v5() -> Connection {
 /// V6-1:存量图片行(有路径、size=0)回填为磁盘文件实际大小,版本到 6。
 #[test]
 fn v5_to_v6_backfills_image_size_from_file() {
-    let file = TempFileGuard::create(&[0u8; 1234]);
+    let file = crate::test_support::TempFile::create("shitie-v6", "png", &[0u8; 1234]);
     let conn = conn_at_v5();
     let item = insert_item(&conn);
     let row = insert_format_row(&conn, item, Some(file.name()), 0);
@@ -123,8 +83,8 @@ fn v6_missing_file_keeps_zero_and_succeeds() {
 /// V6-3:只动「有 file_path 且 size=0」的行,其余行原样。
 #[test]
 fn v6_only_touches_zero_size_file_rows() {
-    let file_a = TempFileGuard::create(&[0u8; 100]);
-    let file_b = TempFileGuard::create(&[0u8; 200]); // 磁盘 200 字节,≠ 777
+    let file_a = crate::test_support::TempFile::create("shitie-v6", "png", &[0u8; 100]);
+    let file_b = crate::test_support::TempFile::create("shitie-v6", "png", &[0u8; 200]); // 磁盘 200 字节,≠ 777
     let conn = conn_at_v5();
     let item = insert_item(&conn);
     let a = insert_format_row(&conn, item, Some(file_a.name()), 0); // 应回填
@@ -144,7 +104,7 @@ fn v6_only_touches_zero_size_file_rows() {
 /// V6-4:迁移完重跑一次,结果不变(不累加、版本不回退)。
 #[test]
 fn v6_rerun_changes_nothing() {
-    let file = TempFileGuard::create(&[0u8; 1234]);
+    let file = crate::test_support::TempFile::create("shitie-v6", "png", &[0u8; 1234]);
     let conn = conn_at_v5();
     let item = insert_item(&conn);
     let row = insert_format_row(&conn, item, Some(file.name()), 0);
@@ -161,7 +121,7 @@ fn v6_rerun_changes_nothing() {
 /// 解除拦截后重跑能成功(不会卡死在半截)。
 #[test]
 fn v6_failure_rolls_back_version_and_sizes() {
-    let file = TempFileGuard::create(&[0u8; 1234]);
+    let file = crate::test_support::TempFile::create("shitie-v6", "png", &[0u8; 1234]);
     let conn = conn_at_v5();
     let item = insert_item(&conn);
     let row = insert_format_row(&conn, item, Some(file.name()), 0);

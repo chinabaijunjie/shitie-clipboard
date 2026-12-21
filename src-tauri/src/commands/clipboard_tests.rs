@@ -47,24 +47,10 @@ fn search_items_with_conn(
     crate::storage::search::search(conn, query, limit, 0, images_dir, None)
 }
 
-fn test_images_dir() -> std::path::PathBuf {
-        // 目录名带进程号 + 纳秒时间戳 + 进程内自增序号:并行/循环跑测试不撞临时目录
-        use std::sync::atomic::AtomicU64;
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "clipboard-cmd-test-{}-{}-{}",
-            std::process::id(),
-            nanos,
-            seq
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+/// 测试用图片目录(每次调用一个新目录,离开作用域自动删)。
+fn test_images_dir() -> crate::test_support::TestDir {
+    crate::test_support::TestDir::new("clipboard-cmd-test")
+}
 
     #[test]
     fn list_items_returns_all_ordered() {

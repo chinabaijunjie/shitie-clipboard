@@ -412,12 +412,24 @@ mod tests {
     /// 本测试守护「锁在真实文件系统上生效」这一行为。
     /// ⚠️ 用带 pid 后缀的测试专用 key,不碰生产锁——若跑测试时正式版应用正在
     ///    运行(同用户 temp_dir),生产 flock 已被持有,第一行断言会假失败。
+    ///    测试结束会删掉自己建的锁文件,不在临时目录里留残留。
     #[test]
     fn single_instance_lock_actually_dedupes() {
         let test_key = format!("{}.test-{}", single_instance_key(), std::process::id());
-        let a = single_instance::SingleInstance::new(&test_key).expect("创建第一个锁实例");
-        assert!(a.is_single(), "第一个实例应持有锁");
-        let b = single_instance::SingleInstance::new(&test_key).expect("创建第二个锁实例");
-        assert!(!b.is_single(), "同 key 第二个实例应被视为重复进程");
+        {
+            // macOS 上 key 就是锁文件路径:接管它,离开这个块时文件跟着删
+            #[cfg(target_os = "macos")]
+            let _lock_file = crate::test_support::TempFile::adopt(test_key.as_str());
+            let a = single_instance::SingleInstance::new(&test_key).expect("创建第一个锁实例");
+            assert!(a.is_single(), "第一个实例应持有锁");
+            let b = single_instance::SingleInstance::new(&test_key).expect("创建第二个锁实例");
+            assert!(!b.is_single(), "同 key 第二个实例应被视为重复进程");
+        }
+        // 锁实例和守卫都已离开作用域:测试自己建的锁文件应已删掉,不在临时目录里留 .test-<pid>
+        #[cfg(target_os = "macos")]
+        assert!(
+            !std::path::Path::new(&test_key).exists(),
+            "测试锁文件应随守卫一起删掉: {test_key}"
+        );
     }
 }
