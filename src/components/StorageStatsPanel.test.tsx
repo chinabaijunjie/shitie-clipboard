@@ -1,9 +1,9 @@
 /**
- * StorageStatsPanel 组件测试 — WP-4a(清除历史三件事)
+ * StorageStatsPanel 组件测试 — 清除历史三件事
  *
- * - 失败吭声:onClear 拒绝 → 面板内出现「清除失败:…」红字,确认框退回(S1②)
- * - Esc 取消:确认状态下按 Esc 回到未确认;清除进行中不响应(I6)
- * - 确认文字写明置顶数:「含 N 条置顶」(F8,照旧全部清掉但要说清楚)
+ * - 失败吭声:onClear 拒绝 → 面板内出现「清除失败:…」红字,确认框退回
+ * - Esc 取消:确认状态下按 Esc 回到未确认;清除进行中不响应
+ * - 确认文字写明置顶数:「含 N 条置顶」(照旧全部清掉但要说清楚)
  *
  * 直渲染真实组件,onClear 用 vi.fn()(成功 resolve / 失败 reject),
  * 按键用 @testing-library/user-event,真实计时器,不造假时钟。
@@ -35,12 +35,12 @@ function baseProps(overrides: Partial<PanelProps> = {}): PanelProps {
   }
 }
 
-describe('StorageStatsPanel(WP-4a 清除历史)', () => {
+describe('StorageStatsPanel(清除历史)', () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
 
-  it('新行为(WP-4a) 失败吭声:onClear 拒绝 → 面板出现「清除失败:…」,确认框退回', async () => {
+  it('失败吭声:onClear 拒绝 → 面板出现「清除失败:…」,确认框退回', async () => {
     const user = userEvent.setup()
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const onClear = vi.fn().mockRejectedValue(new Error('数据库 locked'))
@@ -55,7 +55,7 @@ describe('StorageStatsPanel(WP-4a 清除历史)', () => {
     expect(errorSpy).toHaveBeenCalled()
   })
 
-  it('新行为(WP-4a) 成功不报错:onClear resolve → 无「清除失败」文字,恰好调 1 次', async () => {
+  it('成功不报错:onClear resolve → 无「清除失败」文字,恰好调 1 次', async () => {
     const user = userEvent.setup()
     const onClear = vi.fn().mockResolvedValue(undefined)
     render(<StorageStatsPanel {...baseProps({ onClear })} />)
@@ -67,7 +67,7 @@ describe('StorageStatsPanel(WP-4a 清除历史)', () => {
     expect(screen.queryByText(/清除失败/)).not.toBeInTheDocument()
   })
 
-  it('新行为(WP-4a) Esc 取消:确认状态下按 Esc 回到未确认,onClear 未被调用', async () => {
+  it('Esc 取消:确认状态下按 Esc 回到未确认,onClear 未被调用', async () => {
     const user = userEvent.setup()
     const onClear = vi.fn().mockResolvedValue(undefined)
     render(<StorageStatsPanel {...baseProps({ onClear })} />)
@@ -79,7 +79,7 @@ describe('StorageStatsPanel(WP-4a 清除历史)', () => {
     expect(onClear).not.toHaveBeenCalled()
   })
 
-  it('新行为(WP-4a) 清除中 Esc 不取消(与「取消」按钮清除中禁用一致)', async () => {
+  it('清除中 Esc 不取消(与「取消」按钮清除中禁用一致)', async () => {
     const user = userEvent.setup()
     let resolveClear!: () => void
     const onClear = vi.fn().mockImplementation(
@@ -99,7 +99,7 @@ describe('StorageStatsPanel(WP-4a 清除历史)', () => {
     })
   })
 
-  it('新行为(WP-4a) 确认文字写明置顶数:pinned>0 含「含 N 条置顶」,pinned=0 不含', async () => {
+  it('确认文字写明置顶数:pinned>0 含「含 N 条置顶」,pinned=0 不含', async () => {
     const user = userEvent.setup()
     const first = render(<StorageStatsPanel {...baseProps({ pinned: 3 })} />)
     await user.click(screen.getByRole('button', { name: '清除所有历史' }))
@@ -141,7 +141,7 @@ describe('StorageStatsPanel(WP-4a 清除历史)', () => {
     expect(screen.getByRole('button', { name: '取消' })).toBeInTheDocument()
   })
 
-  it('新行为(WP-4a) 失败后重新进入确认:上一次的「清除失败:…」消失', async () => {
+  it('失败后重新进入确认:上一次的「清除失败:…」消失', async () => {
     const user = userEvent.setup()
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const onClear = vi.fn()

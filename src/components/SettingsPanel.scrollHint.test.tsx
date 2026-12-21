@@ -1,8 +1,8 @@
 /**
  * SettingsPanel 组件测试 — 「向下滚动查看更多」提示
  *
- * - S-1:jsdom/happy-dom 里滚动容器尺寸为 0(内容「放得下」)→ 不渲染提示
- * - S-2:容器内容 800 / 可视 400 → 派发 window resize 后提示出现;
+ * - jsdom/happy-dom 里滚动容器尺寸为 0(内容「放得下」)→ 不渲染提示
+ * - 容器内容 800 / 可视 400 → 派发 window resize 后提示出现;
  *   滚一下(派发 scroll,scrollTop 50)→ 提示消失
  *
  * 文件头两段 vi.mock 照 SettingsPanel.test.tsx 抄(invoke 一律 mock 为拒绝,
@@ -55,14 +55,14 @@ describe('SettingsPanel 向下滚动查看更多提示', () => {
     vi.clearAllMocks()
   })
 
-  it('S-1 默认渲染(尺寸为 0,内容放得下)→ 不显示提示', () => {
+  it('默认渲染(尺寸为 0,内容放得下)→ 不显示提示', () => {
     renderPanel()
     expect(screen.queryByText('向下滚动查看更多')).toBeNull()
     // 提示容器本身也不该挂载(只在显示时才挂载)
     expect(screen.queryByTestId('settings-scroll-hint')).toBeNull()
   })
 
-  it('S-2 内容 800 / 可视 400 → resize 后提示出现;滚一下 → 提示消失', () => {
+  it('内容 800 / 可视 400 → resize 后提示出现;滚一下 → 提示消失', () => {
     renderPanel()
     const { el, scrollTopBox } = mockScrollContainer()
 

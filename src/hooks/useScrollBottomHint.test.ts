@@ -2,9 +2,9 @@
  * useScrollBottomHint 单测 — 「向下滚动查看更多」提示
  *
  * 三层:
- * - H-1 ~ H-4:纯函数 shouldShowScrollHint 的判定(内容放不下 / 没滚过 / 已滚过 / 阈值边界)
- * - H-5:测试环境里元素尺寸为 0 → 不显示、不抛错
- * - H-6:resize 显示 → scroll 消失 → 滚回顶部仍不显示(一次性,scrolledRef 不回退)
+ * - 纯函数 shouldShowScrollHint 的判定(内容放不下 / 没滚过 / 已滚过 / 阈值边界)
+ * - 测试环境里元素尺寸为 0 → 不显示、不抛错
+ * - resize 显示 → scroll 消失 → 滚回顶部仍不显示(一次性,scrolledRef 不回退)
  *
  * mock 尺寸:Object.defineProperty 可配置 getter;事件用 dispatchEvent 包 act()。
  * React 18 把 scroll 列为 nonDelegatedEvents,直接在元素上挂 capture 监听,
@@ -23,7 +23,7 @@ import {
 } from './useScrollBottomHint'
 
 describe('shouldShowScrollHint(纯函数)', () => {
-  it('H-1 内容放得下(scrollHeight == clientHeight)→ false', () => {
+  it('内容放得下(scrollHeight == clientHeight)→ false', () => {
     expect(
       shouldShowScrollHint(
         { scrollHeight: 400, clientHeight: 400, scrollTop: 0 },
@@ -32,7 +32,7 @@ describe('shouldShowScrollHint(纯函数)', () => {
     ).toBe(false)
   })
 
-  it('H-2 内容比可视区高、没滚过 → true', () => {
+  it('内容比可视区高、没滚过 → true', () => {
     expect(
       shouldShowScrollHint(
         { scrollHeight: 800, clientHeight: 400, scrollTop: 0 },
@@ -41,7 +41,7 @@ describe('shouldShowScrollHint(纯函数)', () => {
     ).toBe(true)
   })
 
-  it('H-3 已经滚过 → false(哪怕还剩很多)', () => {
+  it('已经滚过 → false(哪怕还剩很多)', () => {
     expect(
       shouldShowScrollHint(
         { scrollHeight: 800, clientHeight: 400, scrollTop: 0 },
@@ -50,7 +50,7 @@ describe('shouldShowScrollHint(纯函数)', () => {
     ).toBe(false)
   })
 
-  it('H-4 离底不到阈值(剩 8px)→ false;剩 9px → true(阈值两侧都钉住)', () => {
+  it('离底不到阈值(剩 8px)→ false;剩 9px → true(阈值两侧都钉住)', () => {
     expect(SCROLL_HINT_THRESHOLD_PX).toBe(8)
     expect(
       shouldShowScrollHint(
@@ -102,7 +102,7 @@ function mockScrollMetrics(
 }
 
 describe('useScrollBottomHint(hook)', () => {
-  it('H-5 元素尺寸为 0(测试环境默认)→ 挂载后 hintVisible 为 false,不抛错', () => {
+  it('元素尺寸为 0(测试环境默认)→ 挂载后 hintVisible 为 false,不抛错', () => {
     // 场景 1:环境默认(happy-dom 带空 ResizeObserver stub)——挂载 recompute + resize 都按不显示处理
     const first = render(createElement(Fixture))
     expect(first.getByText('hint-hidden')).toBeInTheDocument()
@@ -123,7 +123,7 @@ describe('useScrollBottomHint(hook)', () => {
     vi.unstubAllGlobals()
   })
 
-  it('H-6 resize 显示 → scroll 消失 → 滚回顶部仍不显示(一次性)', () => {
+  it('resize 显示 → scroll 消失 → 滚回顶部仍不显示(一次性)', () => {
     const scrollTopBox = { value: 0 }
     const { getByTestId, getByText, queryByText } = render(createElement(Fixture))
     const el = getByTestId('hook-fixture-scroll')

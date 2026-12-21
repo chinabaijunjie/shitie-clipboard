@@ -1,5 +1,5 @@
 /**
- * useSettings 单测 — W8b 复核:SETTINGS_CLEANUP_FAILED 时状态要跟上后端
+ * useSettings 单测 — SETTINGS_CLEANUP_FAILED 时状态要跟上后端
  *
  * 背景:update_settings 在「设置已保存,但按新上限清理失败」时返回
  * SETTINGS_CLEANUP_FAILED(设置已持久化成功,不回滚)。前端若只在成功时
@@ -7,11 +7,11 @@
  * { ...settings, ...patch } 拼完整设置再发 → 下次保存别的设置项时,
  * 刚改的上限会被那份旧设置悄悄改回去。
  *
- * 覆盖(W8b 复核 U-1~U-4):
- * - U-1 mount 加载 get_settings → settings 就位
- * - U-2 update 成功 → 采纳后端返回(经 SettingsSchema 校验的那份)
- * - U-3 update 失败(其它错误码)→ 错误原样抛出,settings 保持旧值
- * - U-4 update 失败(SETTINGS_CLEANUP_FAILED)→ 错误照常抛出,但 settings
+ * 覆盖:
+ * - mount 加载 get_settings → settings 就位
+ * - update 成功 → 采纳后端返回(经 SettingsSchema 校验的那份)
+ * - update 失败(其它错误码)→ 错误原样抛出,settings 保持旧值
+ * - update 失败(SETTINGS_CLEANUP_FAILED)→ 错误照常抛出,但 settings
  *   已更新为提交的新设置(后端已存上)
  *
  * mock 写法照 SpotlightPanel.status.test.tsx 开头:保留 @core/api 的真实导出
@@ -88,12 +88,8 @@ afterEach(() => {
   settingsMock.handlers = {}
 })
 
-// ============================================================
-// U-1 ~ U-4(W8b 复核)
-// ============================================================
-
 describe('useSettings', () => {
-  it('U-1 loads_settings_on_mount', async () => {
+  it('loads_settings_on_mount', async () => {
     settingsMock.handlers['get_settings'] = () => makeSettings()
     const { result } = renderHook(() => useSettings())
     expect(result.current.loading).toBe(true)
@@ -105,7 +101,7 @@ describe('useSettings', () => {
     expect(result.current.error).toBeNull()
   })
 
-  it('U-2 update_success_adopts_backend_response', async () => {
+  it('update_success_adopts_backend_response', async () => {
     const { result } = await renderLoadedHook()
     const submitted = makeSettings({ maxStorageMb: 50, theme: 'light' })
     const response = makeSettings({ maxStorageMb: 50, theme: 'light' })
@@ -118,7 +114,7 @@ describe('useSettings', () => {
     expect(result.current.settings).toEqual(response)
   })
 
-  it('U-3 update_failure_with_other_code_keeps_old_settings', async () => {
+  it('update_failure_with_other_code_keeps_old_settings', async () => {
     const { result } = await renderLoadedHook()
     const newSettings = makeSettings({ maxStorageMb: 50 })
     settingsMock.handlers['update_settings'] = () => {
@@ -141,7 +137,7 @@ describe('useSettings', () => {
     expect(result.current.settings).toEqual(makeSettings())
   })
 
-  it('U-4 update_cleanup_failed_still_adopts_new_settings_and_rethrows', async () => {
+  it('update_cleanup_failed_still_adopts_new_settings_and_rethrows', async () => {
     const { result } = await renderLoadedHook()
     const newSettings = makeSettings({ maxStorageMb: 50, theme: 'light' })
     settingsMock.handlers['update_settings'] = () => {

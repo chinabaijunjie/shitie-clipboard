@@ -1,5 +1,5 @@
 /**
- * useClipboardItems 搜索 × 类型筛选 单测(W5/WP-7)— search_items 传 kinds + 新条目口径对齐
+ * useClipboardItems 搜索 × 类型筛选 单测 — search_items 传 kinds + 新条目口径对齐
  *
  * 测试覆盖(随写随测 §1.22):
  * - 纯函数 matchesKindFilter:与后端 storage/items.rs::kind_where 同一个口径

@@ -1,5 +1,5 @@
 /**
- * SpotlightPanel 置顶条目不可删除测试(WP-1 前端轮)— 前端预判拦截,后端 ITEM_PINNED 兜底同一句提示,
+ * SpotlightPanel 置顶条目不可删除测试 — 前端预判拦截,后端 ITEM_PINNED 兜底同一句提示,
  * 非 ITEM_PINNED 的删除失败仍走存量「删除失败:<后端 message>」口径。
  * 策略同 interaction 文件:真实组件 + 假 Tauri 后端;假后端 / 夹具 / 辅助函数在 @/test/spotlightTestKit。
  */
@@ -44,13 +44,13 @@ vi.mock('@tauri-apps/api/core', () => ({
 beforeEach(resetFakeBackend)
 
 // ============================================================
-// WP-1 前端轮新增:置顶条目不可删除(前端预判拦截 + 后端 ITEM_PINNED 兜底同一句)
+// 置顶条目不可删除(前端预判拦截 + 后端 ITEM_PINNED 兜底同一句)
 // 文案常量(组件里 PINNED_DELETE_HINT)的原文断言一字不差:
 //   「置顶条目不能删除，先按 P 取消置顶」
 // ============================================================
 
-describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', () => {
-  // 新行为(WP-1 前端轮):选中置顶条目按 ⌫ → 前端预判拦截,不发 delete_item,底栏给人话提示
+describe('SpotlightPanel 置顶条目不可删除', () => {
+  // 选中置顶条目按 ⌫ → 前端预判拦截,不发 delete_item,底栏给人话提示
   it('选中置顶条目按 ⌫:delete_item 不被调用,底栏出现置顶提示原文,列表行数不变', async () => {
     const user = userEvent.setup()
     fakeBackend.state.items = pinnedPlusTwo()
@@ -71,7 +71,7 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
     expect(document.querySelectorAll('li[data-index]')).toHaveLength(3)
   })
 
-  // 新行为(WP-1 前端轮):Delete 键与 ⌫ 同一套拦截
+  // Delete 键与 ⌫ 同一套拦截
   it('选中置顶条目按 Delete:delete_item 不被调用,底栏出现置顶提示原文,列表行数不变', async () => {
     const user = userEvent.setup()
     fakeBackend.state.items = pinnedPlusTwo()
@@ -89,7 +89,7 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
     expect(document.querySelectorAll('li[data-index]')).toHaveLength(3)
   })
 
-  // 新行为(WP-1 前端轮):兜底路径——未置顶条目、后端仍以 ITEM_PINNED 拒绝 → 同一句人话,不是「删除失败:…」
+  // 兜底路径——未置顶条目、后端仍以 ITEM_PINNED 拒绝 → 同一句人话,不是「删除失败:…」
   it('未置顶条目、后端以 ITEM_PINNED 拒绝:delete_item 发出了,但底栏是置顶提示原文而非「删除失败:…」', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
@@ -114,7 +114,7 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
     expect(document.querySelectorAll('li[data-index]')).toHaveLength(3)
   })
 
-  // 新行为(WP-2,改写自 WP-1 例):置顶不是死刑——按 P 取消置顶后选中的仍是它(现在排到最后),
+  // 置顶不是死刑——按 P 取消置顶后选中的仍是它(现在排到最后),
   // 直接按 ⌫ 就能删,delete_item 收到它的 id(不再需要方向键重新走到它)。
   it('置顶条目按 P 取消置顶后选中仍是它(排到最后),直接按 ⌫:delete_item 收到它的 id,列表少一行', async () => {
     const user = userEvent.setup()
@@ -139,7 +139,7 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
     expect(document.querySelectorAll('li[data-index]')).toHaveLength(2)
   })
 
-  // 新行为(WP-1 前端轮):非 ITEM_PINNED 的删除失败仍走存量口径「删除失败:<后端 message>」
+  // 非 ITEM_PINNED 的删除失败仍走存量口径「删除失败:<后端 message>」
   it('未置顶条目、后端以 INTERNAL_ERROR 拒绝:底栏仍是「删除失败:<后端 message>」', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
@@ -161,7 +161,7 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
   // 若第一条提示的定时器不清掉,它会在 3 秒整点把后一条刚显示的提示提前清掉。
   // 真实定时器 + 宽余量窗口:B 在 t≈1s 触发,B 的窗口断言在 t≈3.6s
   // (A 的 3 秒已过、B 的 3 秒未到),最终清除断言在 t≈4.4s(B 的 3 秒已过)。
-  it('F-12:第二条错误提示不会被第一条的定时器提前清掉(新提示重新计时,3 秒后才清除)', async () => {
+  it('第二条错误提示不会被第一条的定时器提前清掉(新提示重新计时,3 秒后才清除)', async () => {
     const user = userEvent.setup()
     fakeBackend.state.items = pinnedPlusTwo()
     await renderLoadedPanel()

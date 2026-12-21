@@ -101,7 +101,7 @@ const fakeBackend = vi.hoisted(() => {
         return { items: result, total: result.length }
       }
       case 'search_items': {
-        // W5:真实后端 search_items 已接收 kinds(与 list_items 同一过滤口径),
+        // 真实后端 search_items 已接收 kinds(与 list_items 同一过滤口径),
         // 假后端对齐:先按 kinds 过滤,再按查询词搜索
         const kinds = args?.kinds as string[] | undefined
         const query = String(args?.query ?? '').toLowerCase()

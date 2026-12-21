@@ -118,8 +118,8 @@ describe('ClipboardList 行高统一(选中不展开)', () => {
   })
 })
 
-describe('ClipboardList 图钉按钮(onTogglePin,补审 F6/I12)', () => {
-  // C-1:传了 onTogglePin → 每行都渲染可点按钮;置顶/未置顶的 aria 状态各就各位
+describe('ClipboardList 图钉按钮(onTogglePin)', () => {
+  // 传了 onTogglePin → 每行都渲染可点按钮;置顶/未置顶的 aria 状态各就各位
   it('传了 onTogglePin:已置顶行按钮 aria-label=取消置顶 + aria-pressed=true,未置顶行 aria-label=置顶 + aria-pressed=false', () => {
     render(
       <ClipboardList
@@ -137,7 +137,7 @@ describe('ClipboardList 图钉按钮(onTogglePin,补审 F6/I12)', () => {
     expect(pinBtn.getAttribute('aria-pressed')).toBe('false')
   })
 
-  // C-2:点图钉只切置顶,不触发行的单击选中;双击图钉不触发回填(stopPropagation 两处)
+  // 点图钉只切置顶,不触发行的单击选中;双击图钉不触发回填(stopPropagation 两处)
   it('点图钉只调 onTogglePin(下标),不调 onSelect;双击图钉不调 onCopyBack', () => {
     const onSelect = vi.fn()
     const onCopyBack = vi.fn()
@@ -167,7 +167,7 @@ describe('ClipboardList 图钉按钮(onTogglePin,补审 F6/I12)', () => {
     expect(onSelect).toHaveBeenCalledWith(0)
   })
 
-  // C-3:没传 onTogglePin → 回到纯展示:无按钮,已置顶行仍是静态图钉 aria-label=已置顶
+  // 没传 onTogglePin → 回到纯展示:无按钮,已置顶行仍是静态图钉 aria-label=已置顶
   it('没传 onTogglePin:不渲染任何按钮,已置顶行仍是静态图钉 aria-label=已置顶', () => {
     const { container } = render(
       <ClipboardList

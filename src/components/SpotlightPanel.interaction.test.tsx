@@ -1,5 +1,5 @@
 /**
- * SpotlightPanel 键盘交互测试(WP-0)— 真实组件 + 假 Tauri 后端,钉住当前键盘交互的现状行为。
+ * SpotlightPanel 键盘交互测试 — 真实组件 + 假 Tauri 后端,钉住当前键盘交互的现状行为。
  *
  * 策略(只替换通信层,组件与数据 hook 全部用真实实现——要钉的排序/筛选行为都在真实 hook 里):
  * 渲染真实 SpotlightPanel(连带真实 useClipboardItems / ClipboardList / ItemPreviewPanel),
@@ -71,7 +71,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 beforeEach(resetFakeBackend)
 
 describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
-  // 新行为(列表非空而没有选中行时自动选中第 0 条):加载完成后第 0 行(「第一条」)带选中态,
+  // 列表非空而没有选中行时自动选中第 0 条:加载完成后第 0 行(「第一条」)带选中态,
   // 右侧预览区显示它的内容,不再是空态文案「选择一条记录」。
   it('列表加载完成后自动选中第 0 条(第一条),预览区显示它的内容而非空态', async () => {
     await renderLoadedPanel()
@@ -84,7 +84,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(screen.queryByText('选择一条记录')).toBeNull()
   })
 
-  // 新行为(WP-3,改写自体检 I1 现状例):搜索框聚焦时 ↓ / ↑ 导航生效——
+  // 搜索框聚焦时 ↓ / ↑ 导航生效——
   // 按 ↓ 先让输入框失焦(焦点交给列表,后续按键按非聚焦分支处理)、搜索词保留、
   // 选中从第 0 条(搜索结果出来时已自动选中)移到第 1 条;↑ → 回到第 0 条。
   it('搜索框聚焦时按 ↓ / ↑:输入框失焦,搜索词保留,选中跟着移动', async () => {
@@ -111,7 +111,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(selectedRowTitle()).toBe('第一条')
   })
 
-  // 新行为(自动选中第 0 条,改写自原「聚焦 + 无选中 + 回车」):搜索结果出来后第 0 行已是选中行;
+  // 自动选中第 0 条:搜索结果出来后第 0 行已是选中行;
   // 回车回填选中的那条 → copy_back {id:2} 随后 hide_window(顺序钉死);选中仍在第 0 行。
   it('聚焦 + 搜索后第 0 行已是选中行 + 回车:copy_back 收到选中那条的 id,随后 hide_window', async () => {
     const user = userEvent.setup()
@@ -136,7 +136,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(selectedRowTitle()).toBe('第二条')
   })
 
-  // 新行为(WP-3):聚焦前已选中一条且它在结果里 + 回车 → 回填的是选中的那条,不是第 0 条。
+  // 聚焦前已选中一条且它在结果里 + 回车 → 回填的是选中的那条,不是第 0 条。
   // 加载后第 0 行已自动选中「第一条」,↓ 一次选中「第二条」(id=2);再聚焦搜索框打「条」出
   // 3 条结果(选中 id=2 仍在结果里),回车 → {id:2}。
   it('聚焦前已选中一条且在结果里 + 回车:copy_back 收到选中那条的 id,不是第 0 条', async () => {
@@ -165,7 +165,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(selectedRowTitle()).toBe('第二条')
   })
 
-  // 新行为(WP-3):聚焦 + 搜索无结果 + 回车 → 不动:既没有 copy_back 也没有 hide_window。
+  // 聚焦 + 搜索无结果 + 回车 → 不动:既没有 copy_back 也没有 hide_window。
   it('聚焦 + 搜索无结果 + 回车:不调用任何命令', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
@@ -183,7 +183,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(fakeBackend.state.calls).toEqual([])
   })
 
-  // 新行为(WP-3):聚焦时其余按键仍归输入框——按字母 p 只打进搜索框,不触发置顶。
+  // 聚焦时其余按键仍归输入框——按字母 p 只打进搜索框,不触发置顶。
   it('聚焦时按字母 p:字打进搜索框,toggle_pin 没被调用', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
@@ -198,7 +198,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(callsOf('toggle_pin')).toHaveLength(0)
   })
 
-  // 新行为(自动选中第 0 条,改写自原完整链路):聚焦 → 打「条」出 3 条结果(第 0 行已自动选中
+  // 自动选中第 0 条:聚焦 → 打「条」出 3 条结果(第 0 行已自动选中
   // 「第一条」)→ ↓ 失焦并把选中移到第 1 条(第二条)→ 回车回填 ↓ 之后选中的那条:
   // copy_back {id:2} 随后 hide_window。
   it('完整链路:聚焦 → 打「条」→ ↓ → 回车 → copy_back(↓ 之后选中的那条) 随后 hide_window', async () => {
@@ -224,7 +224,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(callsOf('copy_back')[0]?.args).toEqual({ id: 2 })
   })
 
-  // 钉住当前行为(Esc 三分支),WP-3 要保持不变
+  // 钉住当前行为(Esc 三分支)
   it('Esc:聚焦有搜索词→清空+失焦+不隐藏;聚焦无词→hide_window;非聚焦→hide_window', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
@@ -256,7 +256,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(callsOf('hide_window')).toHaveLength(1)
   })
 
-  // 钉住当前行为(/ 聚焦搜索框),现状,保持
+  // 钉住当前行为(/ 聚焦搜索框)
   it('非聚焦按 / → 搜索框获得焦点且 / 不落入输入框', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
@@ -267,7 +267,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(input.value).toBe('')
   })
 
-  // 钉住当前行为(nextIndex 循环导航),现状,保持
+  // 钉住当前行为(nextIndex 循环导航)
   // 加载后已自动选中第 0 行:↓ 1→2→0 循环;↑ 从 0 循环到最后一行(2)
   it('非聚焦 ↓ 从自动选中的第 0 行 1→2→0 循环,↑ 从 0 循环到最后一行', async () => {
     const user = userEvent.setup()
@@ -290,7 +290,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(selectedRowTitle()).toBe('第三条')
   })
 
-  // 钉住当前行为(回车回填),现状,保持。两段:
+  // 钉住当前行为(回车回填)。两段:
   // 夹具清空(列表为空)时取不到条目早退,回车空转不调命令;正常加载后第 0 行已自动选中,
   // 不按方向键直接回车 → copy_back({id:1}) → hide_window,顺序钉死
   it('回车:列表为空时空转不调命令;正常加载后直接按 → copy_back({id:1}) 随后 hide_window', async () => {
@@ -325,7 +325,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(selectedRowTitle()).toBe('第一条')
   })
 
-  // 钉住当前行为(⌫ / Delete 删除),WP-1 前端轮拦置顶条、WP-2 起删除后选中「删除前下面那条」:
+  // 钉住当前行为(⌫ / Delete 删除):置顶条由前端预判拦截;删除后选中「删除前下面那条」:
   // 加载后第 0 行已自动选中,直接 ⌫ / Delete → 都调 delete_item({id:1}),列表少一条,
   // 选中的是新的第 0 行(原第 1 条「第二条」,邻居恰是原下一条)。
   it('⌫ 与 Delete:加载后直接按都调 delete_item({id:1}),列表少一条,选中的是新的第 0 行(第二条)', async () => {
@@ -359,7 +359,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(selectedRowTitle()).toBe('第二条')
   })
 
-  // 新行为(WP-2,改写自体检 I3 现状例):置顶重排后选中的还是同一条
+  // 置顶重排后选中的还是同一条
   // 夹具 [id1,id2,id3] 全未置顶,选中下标 1 = id2;按 p → toggle_pin {id:2} → 重排 [id2,id1,id3],
   // 选中 id2 跟着条目走 → 落到第 0 行;紧接着按 Shift+P,toggle_pin 收到的仍是 id2(取消的是它),
   // 取消后重排回 [id1,id2,id3],选中的仍是 id2(回到第 1 行)。
@@ -395,7 +395,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(selectedRowTitle()).toBe('第二条')
   })
 
-  // W5/WP-7 改写(原钉旧现状「search_items 不带 kinds」,真后端已接收 kinds):搜索必须沿用
+  // 搜索必须沿用
   // 类型筛选——search_items 带上同一个 kinds,被筛掉的类型经搜索也不回来。
   it('搜索时类型筛选生效:search_items 带 kinds,被筛掉的类型不出现在搜索结果里', async () => {
     const user = userEvent.setup()
@@ -429,7 +429,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(screen.queryByText('图片丙', { selector: 'li span' })).toBeNull()
   })
 
-  // W5 新增:搜索中切换筛选标签 → 以新筛选重新发起搜索(search_items,不是 list_items),
+  // 搜索中切换筛选标签 → 以新筛选重新发起搜索(search_items,不是 list_items),
   // 被新筛选拦住又放行的条目随重新搜索出现。
   it('搜索中切换筛选标签:以新筛选重新发起 search_items,新筛选命中的条目出现', async () => {
     const user = userEvent.setup()
@@ -463,8 +463,8 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
 })
 
 describe('面板呼出复位选中(window://shown)与搜索框属性', () => {
-  // S1:呼出复位的核心行为——面板每次呼出都选中第 0 行(最新一条),不是沿用上次的选中。
-  // 加载后第 0 行已自动选中,↓ 移到第 2 行(第二条);触发「面板已显示」→ 选中复位到第 0 行。
+  // 呼出复位的核心行为——面板每次呼出都选中第 0 行(最新一条),不是沿用上次的选中。
+  // 加载后第 0 行已自动选中,↓ 一次落到下标 1 的行(第二条);触发「面板已显示」→ 选中复位到第 0 行。
   it('呼出(window://shown)后选中复位到第 0 行(第一条),不沿用呼出前的选中', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
@@ -478,7 +478,7 @@ describe('面板呼出复位选中(window://shown)与搜索框属性', () => {
     expect(selectedRowTitle()).toBe('第一条')
   })
 
-  // S2:有置顶条目时,「第一行」是置顶区最上面那条——呼出后选中的是置顶甲(第 0 行)。
+  // 有置顶条目时,「第一行」是置顶区最上面那条——呼出后选中的是置顶甲(第 0 行)。
   it('有置顶条目时呼出:选中复位到置顶区第一条(置顶甲,第 0 行)', async () => {
     const user = userEvent.setup()
     fakeBackend.state.items = pinnedPlusTwo()
@@ -493,7 +493,7 @@ describe('面板呼出复位选中(window://shown)与搜索框属性', () => {
     expect(selectedRowTitle()).toBe('置顶甲')
   })
 
-  // S3:列表为空时呼出 → 保持无选中行(回落 effect 对空列表不动,等有数据再选)。
+  // 列表为空时呼出 → 保持无选中行(回落 effect 对空列表不动,等有数据再选)。
   it('列表为空时呼出:仍然没有选中行', async () => {
     fakeBackend.state.items = []
     const view = render(<SpotlightPanel onOpenSettings={() => {}} />)
@@ -504,7 +504,7 @@ describe('面板呼出复位选中(window://shown)与搜索框属性', () => {
     view.unmount()
   })
 
-  // S4:搜索框关闭系统的自动更正 / 自动大写 / 拼写检查——macOS 的建议浮层会吃掉 ↓ 和回车。
+  // 搜索框关闭系统的自动更正 / 自动大写 / 拼写检查——macOS 的建议浮层会吃掉 ↓ 和回车。
   it('搜索框带 spellcheck=false / autocorrect=off / autocapitalize=off', async () => {
     await renderLoadedPanel()
     const input = getSearchInput()
@@ -588,7 +588,7 @@ describe('面板呼出复位选中(window://shown)与搜索框属性', () => {
   })
 
   // 类型筛选 + 搜索 → 呼出:退出搜索(搜索框清空、重拉全量),但类型筛选保留。
-  // W5/WP-7 改写:搜索现在沿用筛选口径(带 kinds),选「图片」搜「文字」本就出不来;
+  // 搜索现在沿用筛选口径(带 kinds),选「图片」搜「文字」本就出不来;
   // 原要钉的行为不变——呼出退出搜索、重拉的是带筛选的全量、选中落筛选结果第 0 条。
   it('类型筛选 + 搜索 → 呼出:退出搜索,筛选保留', async () => {
     const user = userEvent.setup()
@@ -622,8 +622,8 @@ describe('面板呼出复位选中(window://shown)与搜索框属性', () => {
   })
 })
 
-describe('带修饰键时删除 / 回填 / 置顶不响应(补审 I11/F11/S14)', () => {
-  // K-1:纯函数判定口径——⌘ / ⌃ / ⌥ 任一为真即命中;⇧ 单独按下不算(大写 P 靠它),全假也不算。
+describe('带修饰键时删除 / 回填 / 置顶不响应', () => {
+  // 纯函数判定口径——⌘ / ⌃ / ⌥ 任一为真即命中;⇧ 单独按下不算(大写 P 靠它),全假也不算。
   it('hasCommandModifier:⌘ / ⌃ / ⌥ 任一为真 → true;只有 ⇧ → false;全假 → false', () => {
     expect(hasCommandModifier({ metaKey: true, ctrlKey: false, altKey: false })).toBe(true)
     expect(hasCommandModifier({ metaKey: false, ctrlKey: true, altKey: false })).toBe(true)
@@ -634,7 +634,7 @@ describe('带修饰键时删除 / 回填 / 置顶不响应(补审 I11/F11/S14)',
     expect(hasCommandModifier({ metaKey: false, ctrlKey: false, altKey: false })).toBe(false)
   })
 
-  // K-2:选中一条按 ⌘+⌫ → 删除不响应,列表不少行
+  // 选中一条按 ⌘+⌫ → 删除不响应,列表不少行
   it('选中一条按 ⌘+⌫:delete_item 调用数为 0,列表不少行', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
@@ -649,7 +649,7 @@ describe('带修饰键时删除 / 回填 / 置顶不响应(补审 I11/F11/S14)',
     expect(selectedRowTitle()).toBe('第一条') // 选中也没被挪走
   })
 
-  // K-3:选中一条按 ⌥+回车 → 回填不响应
+  // 选中一条按 ⌥+回车 → 回填不响应
   it('选中一条按 ⌥+回车:copy_back 调用数为 0', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
@@ -664,7 +664,7 @@ describe('带修饰键时删除 / 回填 / 置顶不响应(补审 I11/F11/S14)',
     expect(selectedRowTitle()).toBe('第一条')
   })
 
-  // K-4:选中一条按 ⌃+P → 置顶不响应(⌃ 不放行)
+  // 选中一条按 ⌃+P → 置顶不响应(⌃ 不放行)
   it('选中一条按 ⌃+P:toggle_pin 调用数为 0', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
@@ -677,7 +677,7 @@ describe('带修饰键时删除 / 回填 / 置顶不响应(补审 I11/F11/S14)',
     expect(callsOf('toggle_pin')).toHaveLength(0)
   })
 
-  // K-5:选中一条按 ⇧+P(大写 P)→ ⇧ 放行,置顶照常
+  // 选中一条按 ⇧+P(大写 P)→ ⇧ 放行,置顶照常
   it('选中一条按 ⇧+P(大写 P):toggle_pin 照常被调(⇧ 放行)', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
@@ -691,7 +691,7 @@ describe('带修饰键时删除 / 回填 / 置顶不响应(补审 I11/F11/S14)',
     await waitFor(() => expect(selectedRowTitle()).toBe('第一条')) // 置顶重排后选中跟随条目
   })
 
-  // K-6:搜索框聚焦时按 ⌘+回车 → 回填不响应(聚焦分支同口径拦截)
+  // 搜索框聚焦时按 ⌘+回车 → 回填不响应(聚焦分支同口径拦截)
   it('搜索框聚焦时按 ⌘+回车:copy_back 调用数为 0', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()

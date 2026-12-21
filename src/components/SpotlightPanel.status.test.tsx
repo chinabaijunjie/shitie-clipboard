@@ -2,12 +2,13 @@
  * SpotlightPanel 状态位测试 — 「监听已停止」的显示逻辑
  *
  * 两块覆盖:
- * - 纯函数 statusIndicator(P1–P6):watcherStopped 优先于一切探活状态;
+ * - 纯函数 statusIndicator:watcherStopped 优先于一切探活状态;
  *   探活三种状态的文案沿用现状(后端就绪 / 连接中… / 连接超时)
- * - 集成(I1–I3):真实组件 + 假后端;收到 clipboard://watcher-stopped 事件后
+ * - 集成:真实组件 + 假后端;收到 clipboard://watcher-stopped 事件后
  *   顶栏出现「监听已停止，请重启应用」红字(role=status 可定位)。
  *   事件监听注册在应用级模块 useWatcherStopped(不随面板卸载丢失),
- *   所以面板的 hook 只注册 added;I2/I3 验证的正是这个归属。
+ *   所以面板的 hook 只注册 added;「卸载再挂载提示仍在」「面板不在场期间事件不丢」
+ *   两条集成用例验证的正是这个归属。
  *
  * 策略同其它 SpotlightPanel 测试文件:假后端 / 夹具 / 辅助函数在 @/test/spotlightTestKit;
  * @tauri-apps/api/event 的 mock 在本文件里自己写一份按事件名存的
@@ -83,28 +84,28 @@ const STOP_REASON = 'watcher exited unexpectedly'
 // 纯函数 statusIndicator(可单测)
 // ============================================================
 
-describe('statusIndicator(WP-4b 纯函数)', () => {
-  it('P1:(ready, false) → ready /「后端就绪」', () => {
+describe('statusIndicator(纯函数)', () => {
+  it('(ready, false) → ready /「后端就绪」', () => {
     expect(statusIndicator('ready', false)).toEqual({ kind: 'ready', label: '后端就绪' })
   })
 
-  it('P2:(checking, false) → checking /「连接中…」', () => {
+  it('(checking, false) → checking /「连接中…」', () => {
     expect(statusIndicator('checking', false)).toEqual({ kind: 'checking', label: '连接中…' })
   })
 
-  it('P3:(timeout, false) → timeout /「连接超时」', () => {
+  it('(timeout, false) → timeout /「连接超时」', () => {
     expect(statusIndicator('timeout', false)).toEqual({ kind: 'timeout', label: '连接超时' })
   })
 
-  it('P4:(ready, true) → stopped / 文案常量(watcherStopped 优先于 ready)', () => {
+  it('(ready, true) → stopped / 文案常量(watcherStopped 优先于 ready)', () => {
     expect(statusIndicator('ready', true)).toEqual({ kind: 'stopped', label: WATCHER_STOPPED_LABEL })
   })
 
-  it('P5:(checking, true) → stopped / 文案常量(watcherStopped 优先于 checking)', () => {
+  it('(checking, true) → stopped / 文案常量(watcherStopped 优先于 checking)', () => {
     expect(statusIndicator('checking', true)).toEqual({ kind: 'stopped', label: WATCHER_STOPPED_LABEL })
   })
 
-  it('P6:(timeout, true) → stopped / 文案常量(watcherStopped 优先于 timeout)', () => {
+  it('(timeout, true) → stopped / 文案常量(watcherStopped 优先于 timeout)', () => {
     expect(statusIndicator('timeout', true)).toEqual({ kind: 'stopped', label: WATCHER_STOPPED_LABEL })
   })
 
@@ -117,8 +118,8 @@ describe('statusIndicator(WP-4b 纯函数)', () => {
 // 集成:真实组件收到 watcher-stopped 事件后顶栏显示
 // ============================================================
 
-describe('SpotlightPanel 监听已停止显示(WP-4b 集成)', () => {
-  it('I1:探活就绪的顶栏先没有停止文案;收到 watcher-stopped 事件后出现红字且 role=status 可定位', async () => {
+describe('SpotlightPanel 监听已停止显示(集成)', () => {
+  it('探活就绪的顶栏先没有停止文案;收到 watcher-stopped 事件后出现红字且 role=status 可定位', async () => {
     await renderLoadedPanel()
 
     // 对照:探活就绪(ready)时顶栏没有停止文案
@@ -136,7 +137,7 @@ describe('SpotlightPanel 监听已停止显示(WP-4b 集成)', () => {
 
   // 监听已停止是应用级事实(闩锁在 useWatcherStopped 模块级):面板按视图条件卸载
   // (如进设置页再返回)不应把提示弄丢,也不需要后端再发一次事件。
-  it('I2:看到停止提示后卸载再挂载,提示仍在(不发第二次事件)', async () => {
+  it('看到停止提示后卸载再挂载,提示仍在(不发第二次事件)', async () => {
     const view = await renderLoadedPanel()
 
     act(() => {
@@ -152,7 +153,7 @@ describe('SpotlightPanel 监听已停止显示(WP-4b 集成)', () => {
 
   // 后端事件即发即弃、无缓冲:面板不在场期间(如用户停在设置页)到达的停止事件
   // 必须先落进应用级闩锁,面板重新挂载时直接读出来。
-  it('I3:面板不在场期间到达的停止事件不丢', async () => {
+  it('面板不在场期间到达的停止事件不丢', async () => {
     const view = await renderLoadedPanel()
     view.unmount()
 

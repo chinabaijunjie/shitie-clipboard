@@ -1,5 +1,5 @@
 /**
- * SpotlightPanel 图钉按钮交互测试(补审 F6/I12)— 真实组件 + 假 Tauri 后端。
+ * SpotlightPanel 图钉按钮交互测试 — 真实组件 + 假 Tauri 后端。
  *
  * 与 interaction.test.tsx 同一套策略:渲染真实 SpotlightPanel(连带真实 useClipboardItems /
  * ClipboardList),只替换通信层三处 mock;假后端 / 夹具 / 辅助函数在 @/test/spotlightTestKit。
@@ -62,13 +62,8 @@ function pinButtonOfRow(index: number): HTMLButtonElement {
   return btn
 }
 
-/** 等列表按新排序稳定下来(条数不变但行序/按钮状态可能已换) */
-async function waitForRows(count: number): Promise<void> {
-  await waitFor(() => expect(document.querySelectorAll('li[data-index]')).toHaveLength(count))
-}
-
 describe('SpotlightPanel 图钉按钮(点图钉 = 选中 + 切换置顶)', () => {
-  // B-1:点未置顶行的图钉 → toggle_pin 收到那一行的 id;那一行变成选中行;图钉变 aria-pressed=true。
+  // 点未置顶行的图钉 → toggle_pin 收到那一行的 id;那一行变成选中行;图钉变 aria-pressed=true。
   // 先 ↓ 把选中挪到第 1 行(第二条),再点第 0 行(第一条)的图钉:选中若跟着点击走,
   // 选中行必须从「第二条」变成「第一条」——这样才能证明 setSelectedId 生效,而不是本来就选中。
   it('点未置顶行的图钉:toggle_pin 收到该行 id,该行成为选中行,图钉变 aria-pressed=true', async () => {
@@ -88,12 +83,13 @@ describe('SpotlightPanel 图钉按钮(点图钉 = 选中 + 切换置顶)', () =>
     await waitFor(() => expect(selectedRowTitle()).toBe('第一条'))
 
     // 置顶生效后该行图钉 aria-pressed 翻成 true(可达性状态跟着数据走)
-    await waitForRows(3)
-    expect(pinButtonOfRow(0).getAttribute('aria-pressed')).toBe('true')
-    expect(pinButtonOfRow(0).getAttribute('aria-label')).toBe('取消置顶')
+    await waitFor(() => {
+      expect(pinButtonOfRow(0).getAttribute('aria-pressed')).toBe('true')
+      expect(pinButtonOfRow(0).getAttribute('aria-label')).toBe('取消置顶')
+    })
   })
 
-  // B-2:点已置顶行的图钉 → toggle_pin 收到它的 id;aria-pressed 翻成 false(取消置顶)。
+  // 点已置顶行的图钉 → toggle_pin 收到它的 id;aria-pressed 翻成 false(取消置顶)。
   // 用「一置顶两普通」夹具:置顶甲(id=1)在第 0 行,图钉常态显形(aria-pressed=true)。
   it('点已置顶行的图钉:toggle_pin 收到它的 id,aria-pressed 翻成 false', async () => {
     fakeBackend.state.items = pinnedPlusTwo()
@@ -109,15 +105,14 @@ describe('SpotlightPanel 图钉按钮(点图钉 = 选中 + 切换置顶)', () =>
     expect(callsOf('toggle_pin')[0]?.args).toEqual({ id: 1 })
 
     // 取消置顶后重排:置顶甲(lastCopiedAt 最小)落到最后一行,按钮状态翻回 false
-    await waitForRows(3)
     await waitFor(() => expect(pinButtonOfRow(2).getAttribute('aria-pressed')).toBe('false'))
     expect(pinButtonOfRow(2).getAttribute('aria-label')).toBe('置顶')
     expect(selectedRowTitle()).toBe('置顶甲') // 选中跟随条目(键盘 P 同口径)
   })
 
-  // B-3:点图钉不触发回填——stopPropagation 拦住 li 的双击回填,单击也不带出 copy_back。
+  // 点图钉不触发回填——stopPropagation 拦住 li 的双击回填,单击也不带出 copy_back。
   // 注:user-event 的 dblClick 按真实浏览器口径会补发两次 click,图钉按钮的「单击切换」各触发
-  // 一次是按钮固有行为;本条只钉任务书要求的 copy_back / hide_window 为 0。
+  // 一次是按钮固有行为;本条只断言 copy_back / hide_window 为 0。
   it('点图钉不会触发回填:copy_back 调用数为 0', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
