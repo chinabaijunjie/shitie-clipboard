@@ -30,7 +30,7 @@
 全局快捷键（默认 `Ctrl/Cmd + Shift + V`，支持自定义）随时呼出 Spotlight 风格窗口。上下键选中，回车或双击即可回填到剪贴板。
 
 ### 🏷️ 类型筛选
-文字、图片、文件、链接、Markdown——按类型一键过滤，快速定位你要的内容。
+文字、图片、文件、混合、链接、Markdown——按类型一键过滤，快速定位你要的内容。
 
 ### 🗄️ 存储管理
 按类型统计存储占用，一键清除历史。支持设置保留天数、容量上限、条数上限，自动清理过期内容。
@@ -52,7 +52,7 @@
 > **请不要用拾贴存储密码或任何高敏感信息。** 密码请使用 [1Password](https://1password.com/)、[Bitwarden](https://bitwarden.com/) 等专业密码管理器。
 
 ### 🎨 精致外观
-三套主题（深色 / 浅色 / 折中），半透明界面（透出桌面、不做模糊），窗口透明度可调。精心设计的图标和交互动效。
+三套主题（深色 / 浅色 / 折中），半透明界面（透出桌面、不做模糊），背景不透明度可调（值越大越不透明）。精心设计的图标和交互动效。
 
 ### ♾️ 列表无限滚动
 列表滚到底自动加载下一页，不用一次加载全部；条数上限多了 1000 条这一档可选。
@@ -130,28 +130,36 @@ sudo spctl --master-disable
 
 点击窗口右上角的 ⚙️ 图标进入设置：
 
-- **快捷键**——自定义全局唤起快捷键
+- **开机自启**——登录时自动启动（后台运行）
+- **唤起快捷键**——自定义全局唤起快捷键
+- **启动时打开窗口**——关闭后开机自启只进托盘
 - **外观**——深色 / 浅色 / 折中三套主题
-- **窗口透明度**——15% ~ 100% 可调
-- **开机自启**——开关系统启动时自动运行
+- **背景不透明度**——15% ~ 100% 可调，值越大越不透明
+- **失焦自动隐藏**——点击窗口外自动隐藏（Spotlight 行为）
+- **敏感内容过滤**——自动拦截 API Key / Token / 私钥等敏感信息
 - **存储管理**——设置保留天数、容量上限、条数上限（改上限会立即按新上限清理一次，调小会删掉超出的部分）
-- **敏感过滤**——开关 API Key / Token 自动过滤
 
 ## 📸 预览
 
-<img width="2596" height="2090" alt="图片1" src="https://github.com/user-attachments/assets/4e9544e4-2daa-4625-aa2b-a0dd2190d97d" />
+**主面板 · 深色主题**——文字 / 代码 / Markdown / 链接条目 + 右侧内容预览
 
-<img width="1416" height="1382" alt="图片2" src="https://github.com/user-attachments/assets/5f60ba20-ff7d-4032-9957-741e50dfbca2" />
+<img width="1992" height="1262" alt="主面板（深色主题）：文字、代码、Markdown、链接条目与右侧内容预览" src="docs/screenshots/main-dark.png" />
 
-<img width="1568" height="1532" alt="图片3" src="https://github.com/user-attachments/assets/80d7d89b-7a65-4c28-935a-7c96a6e9c51b" />
+**主面板 · 浅色主题**
 
-<img width="1542" height="1442" alt="图片4" src="https://github.com/user-attachments/assets/30c152c7-9749-4457-98cb-31cf16210115" />
+<img width="1992" height="1262" alt="主面板（浅色主题）" src="docs/screenshots/main-light.png" />
 
-<img width="1620" height="1474" alt="图片5" src="https://github.com/user-attachments/assets/c2a69e58-a215-419c-91be-9e23d5d205db" />
+**主面板 · 折中主题**
 
-<img width="1490" height="1432" alt="图片6" src="https://github.com/user-attachments/assets/95e2cca0-706b-440f-abd3-6323e34f92d2" />
+<img width="1992" height="1262" alt="主面板（折中主题）" src="docs/screenshots/main-mid.png" />
 
-<img width="1456" height="1492" alt="图片7" src="https://github.com/user-attachments/assets/a8a9a4b8-8270-4afe-924c-4ecd76f5bf2c" />
+**设置页 · 通用 / 外观 / 行为**
+
+<img width="1900" height="1098" alt="设置页（深色主题）：通用、外观、行为" src="docs/screenshots/settings-dark.png" />
+
+**设置页 · 存储管理**——历史记录上限 / 保留天数 / 容量上限 + 存储占用 + 清除所有历史
+
+<img width="1900" height="1098" alt="设置页（深色主题）：历史记录上限、保留天数、容量上限、存储占用与清除所有历史" src="docs/screenshots/storage-dark.png" />
 
 ## 💻 支持平台
 
