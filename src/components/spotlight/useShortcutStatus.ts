@@ -7,11 +7,11 @@
 import { useEffect, useState } from 'react'
 
 import { fetchShortcutStatus } from '@core/api'
-import type { ProbeStatus } from './status'
+import type { ProbeStatus, ShortcutRegistration } from './status'
 
-export function useShortcutStatus(probe: ProbeStatus): 'ok' | 'failed' | 'unknown' {
+export function useShortcutStatus(probe: ProbeStatus): ShortcutRegistration {
   // 快捷键注册状态:unknown = 还没读到 / ok = 已注册 / failed = 没注册成功(多半被其它应用占用)
-  const [shortcutState, setShortcutState] = useState<'ok' | 'failed' | 'unknown'>('unknown')
+  const [shortcutState, setShortcutState] = useState<ShortcutRegistration>('unknown')
   // 后端就绪后读一次快捷键注册状态(探活成功才读;读不到就当不知道,不打扰)
   useEffect(() => {
     if (probe !== 'ready') return

@@ -26,6 +26,9 @@ export const SHORTCUT_FAILED_LABEL = '快捷键未生效，可能被其它应用
 /** 事件监听注册失败(自动重试后仍失败)时的提示文案(界面与测试共用这一份文案) */
 export const EVENTS_FAILED_LABEL = '事件监听失败，请重启应用'
 
+/** 快捷键注册状态:ok 已注册 / failed 没注册成功 / unknown 还没读到 */
+export type ShortcutRegistration = 'ok' | 'failed' | 'unknown'
+
 /**
  * 计算右上角状态位的呈现(纯函数,可单测)。
  *
@@ -39,7 +42,7 @@ export const EVENTS_FAILED_LABEL = '事件监听失败，请重启应用'
 export function statusIndicator(
   probe: ProbeStatus,
   watcherStopped: boolean,
-  shortcut: 'ok' | 'failed' | 'unknown' = 'unknown',
+  shortcut: ShortcutRegistration = 'unknown',
   eventsBroken = false,
 ): StatusIndicator {
   if (watcherStopped) {

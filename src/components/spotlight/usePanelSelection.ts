@@ -10,7 +10,6 @@ import type { Dispatch, SetStateAction } from 'react'
 import type { ClipboardItem } from '@core/types'
 
 export function usePanelSelection(items: ClipboardItem[]): {
-  selectedId: number | null
   setSelectedId: Dispatch<SetStateAction<number | null>>
   selectedIndex: number
   selectedItem: ClipboardItem | null
@@ -31,5 +30,5 @@ export function usePanelSelection(items: ClipboardItem[]): {
     if (items.length === 0) return
     setSelectedId(items[0].id)
   }, [items, selectedIndex])
-  return { selectedId, setSelectedId, selectedIndex, selectedItem }
+  return { setSelectedId, selectedIndex, selectedItem }
 }
