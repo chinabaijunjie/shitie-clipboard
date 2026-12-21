@@ -26,7 +26,7 @@ npm run test
 echo "━━━ 3/4 Rust 测试（cargo test）━━━"
 
 # ─── 第 3 件附带:跑前跑后数系统临时目录里的测试残留,变多就失败 ───
-# 测试残留的三类名字(与一次性清理脚本同一份口径):
+# 测试残留的三类名字:
 #   ① 测试目录 <六个前缀|x-test>-<数字>(-<数字>){0,2}   ② 测试锁 shitie-clipboard-lock.test-<数字>
 #   ③ 测试临时图片 (shitie-v6|x)-<数字>-<数字>-<数字>.png
 # 正式版应用的锁 $TMPDIR/shitie-clipboard-lock 没有 .test- 后缀,不在其中、永不被数进来。
