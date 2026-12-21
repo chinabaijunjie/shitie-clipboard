@@ -105,40 +105,106 @@ pub fn get_settings(state: State<'_, crate::AppState>) -> Result<Settings, AppEr
     read_settings_snapshot(state.settings())
 }
 
-/// 改快捷键:注销旧的 → 注册新的;新 的注册失败就回滚注册旧的。
+/// 快捷键这一侧的插件动作(注册/注销),由调用方传入:
+/// 命令里传全局快捷键插件的真实现,测试里传可控假实现。
+trait ShortcutActions {
+    fn unregister(&self, shortcut: &str) -> Result<(), String>;
+    fn register(&self, shortcut: &str) -> Result<(), String>;
+}
+
+/// 命令路径的真实现:转发给全局快捷键插件。
+struct PluginShortcutActions<'a> {
+    app: &'a tauri::AppHandle,
+}
+
+impl ShortcutActions for PluginShortcutActions<'_> {
+    fn unregister(&self, shortcut: &str) -> Result<(), String> {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+        self.app
+            .global_shortcut()
+            .unregister(shortcut)
+            .map_err(|e| e.to_string())
+    }
+
+    fn register(&self, shortcut: &str) -> Result<(), String> {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+        self.app
+            .global_shortcut()
+            .register(shortcut)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// 快捷键这一侧的改动:注销旧的 → 注册新的 → 保存;新的注册失败或保存失败,都把
+/// 注册恢复成旧快捷键。
 ///
-/// 两种结果都写进「快捷键注册状态」:成功 → 清空;失败 → 按回滚是否成功决定(见
-/// [`shortcut_error_after_failed_change`])。返回 Err 时设置由调用方回滚(本函数不改设置)。
-fn reregister_shortcut(
-    app: &tauri::AppHandle,
-    state: &crate::AppState,
-    old: &Settings,
-    new: &Settings,
-) -> Result<(), AppError> {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
-    let gs = app.global_shortcut();
-
+/// 三个动作由调用方传入:`actions` 管注册/注销(命令里传插件真实现,测试里传假实现),
+/// `save` 是设置持久化。返回 `Err((错误, 状态值))` 时,调用方把状态值写进
+/// 「快捷键注册状态」——按回滚是否成功决定(见 [`shortcut_error_after_failed_change`])。
+/// 本函数不改设置,返回 Err 时内存与 settings.json 都保持旧值。
+fn apply_shortcut_change(
+    old: &str,
+    new: &str,
+    actions: &dyn ShortcutActions,
+    save: impl FnOnce() -> Result<(), AppError>,
+) -> Result<(), (AppError, Option<String>)> {
     // 注销旧快捷键(忽略错误:旧快捷键可能已被系统其他 app 占用导致未注册成功)
-    let _ = gs.unregister(old.shortcut.as_str());
+    let _ = actions.unregister(old);
 
     // 注册新快捷键
-    gs.register(new.shortcut.as_str()).map_err(|e| {
-        // 注册失败:尝试恢复旧快捷键
-        let rollback = gs.register(old.shortcut.as_str()).map_err(|re| re.to_string());
-        let status = shortcut_error_after_failed_change(old.shortcut.as_str(), rollback);
-        if let Some(ref re) = status {
-            log::error!("[shortcut] 回滚旧快捷键 {} 也失败: {re}", old.shortcut);
-        }
-        set_shortcut_error(state, status);
-        AppError::new(
-            codes::SHORTCUT_REGISTER_FAILED,
-            format!("注册快捷键 {} 失败: {e}", new.shortcut),
-        )
-    })?;
+    if let Err(e) = actions.register(new) {
+        let status = rollback_registration(old, actions);
+        return Err((
+            AppError::new(
+                codes::SHORTCUT_REGISTER_FAILED,
+                format!("注册快捷键 {new} 失败: {e}"),
+            ),
+            status,
+        ));
+    }
 
-    set_shortcut_error(state, None);
+    // 持久化设置;保存失败 → 注销新值 + 注册回旧值,仍返回保存那个错误
+    if let Err(e) = save() {
+        if let Err(ue) = actions.unregister(new) {
+            log::error!("[shortcut] 回滚时注销新快捷键 {new} 失败: {ue}");
+        }
+        let status = rollback_registration(old, actions);
+        return Err((e, status));
+    }
+
     Ok(())
+}
+
+/// 把注册恢复成旧快捷键,并算出「快捷键注册状态」该记的值(回滚成功 → None)。
+fn rollback_registration(old: &str, actions: &dyn ShortcutActions) -> Option<String> {
+    let rollback = actions.register(old);
+    let status = shortcut_error_after_failed_change(old, rollback);
+    if let Some(ref re) = status {
+        log::error!("[shortcut] 回滚旧快捷键 {} 也失败: {re}", old);
+    }
+    status
+}
+
+/// 命令路径的快捷键联动:编排注册/注销/保存,并把「快捷键注册状态」写进 AppState。
+/// 成功 → 清空;失败 → 写编排算出的状态,错误向上传。
+fn shortcut_change_in_command(
+    app: &tauri::AppHandle,
+    state: &crate::AppState,
+    old_shortcut: &str,
+    new_shortcut: &str,
+    save: impl FnOnce() -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    let actions = PluginShortcutActions { app };
+    match apply_shortcut_change(old_shortcut, new_shortcut, &actions, save) {
+        Ok(()) => {
+            set_shortcut_error(state, None);
+            Ok(())
+        }
+        Err((e, status)) => {
+            set_shortcut_error(state, status);
+            Err(e)
+        }
+    }
 }
 
 /// 写「快捷键注册状态」。锁中毒按兜底值继续:状态只是给人看的提示,不该让命令失败。
@@ -170,7 +236,7 @@ fn shortcut_error_after_failed_change(
 ///   返回 `SETTINGS_CLEANUP_FAILED`(文案说明「设置已保存」)
 /// - autostart 由前端直接调 autostart 插件(不走 update_settings),此处不管
 ///
-/// ⚠️ 快捷键 register 失败时回滚 settings(保持旧快捷键)+ 返回错误;注册结果同步进「快捷键注册状态」。
+/// ⚠️ 快捷键注册或保存失败时,注册回滚成旧快捷键 + 返回错误;结果同步进「快捷键注册状态」。
 ///
 /// 🔒 并发安全(C1 修复):整个「读旧值 + unregister/register + save + 写内存」
 /// 纳入一次 settings Mutex 锁保护,避免并发调用导致 unregister/register 交错。
@@ -185,13 +251,20 @@ pub fn update_settings(
 
     let old_settings = current.clone();
 
-    // 快捷键变化时:注销旧 + 注册新(失败则回滚),并把结果同步到「快捷键注册状态」
+    // 快捷键变化时:注销旧 + 注册新 + 保存(失败则回滚注册),状态同步到「快捷键注册状态」;
+    // 没变时只保存设置
     if shortcut_changed(&old_settings, &new_settings) {
-        reregister_shortcut(&app, &state, &old_settings, &new_settings)?;
+        shortcut_change_in_command(
+            &app,
+            &state,
+            &old_settings.shortcut,
+            &new_settings.shortcut,
+            || settings::save_settings(&app, &new_settings),
+        )?;
+    } else {
+        // 持久化到 settings.json
+        settings::save_settings(&app, &new_settings)?;
     }
-
-    // 持久化到 settings.json
-    settings::save_settings(&app, &new_settings)?;
 
     // 更新内存中的设置
     *current = new_settings.clone();
@@ -222,8 +295,8 @@ pub fn update_settings(
 mod tests {
     use super::*;
     use rusqlite::params;
-    use rusqlite::Connection;
-    use std::path::Path;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
     use std::sync::Mutex;
     use crate::storage::init_db_in_memory;
 
@@ -547,6 +620,206 @@ mod tests {
             status,
             Some("注册快捷键 Cmd+X 失败: 占用".to_string()),
             "回滚也失败 → 状态应记下旧快捷键注册失败的原因"
+        );
+    }
+
+    // ===== 快捷键编排:注册 / 注销 / 保存(假实现,不碰真插件)=====
+
+    /// 可控假实现:记录每次调用;register 按剧本逐项返回(剧本耗尽或为空 → 成功)。
+    struct FakeShortcutActions {
+        calls: RefCell<Vec<String>>,
+        /// 第 n 次 register 取第 n 项:None = 成功,Some(e) = 失败并返回 e
+        register_script: RefCell<VecDeque<Option<String>>>,
+    }
+
+    impl FakeShortcutActions {
+        /// 全部动作都成功。
+        fn all_ok() -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+                register_script: RefCell::new(VecDeque::new()),
+            }
+        }
+
+        /// register 按剧本失败(剧本按 register 调用次序消费,耗尽后恢复成功)。
+        fn with_register_script(script: Vec<Option<&str>>) -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+                register_script: RefCell::new(
+                    script.into_iter().map(|e| e.map(str::to_string)).collect(),
+                ),
+            }
+        }
+
+        /// 调用序列快照(「动作 快捷键」列表,按发生顺序)。
+        fn calls(&self) -> Vec<String> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    impl ShortcutActions for FakeShortcutActions {
+        fn unregister(&self, shortcut: &str) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("unregister {shortcut}"));
+            Ok(())
+        }
+
+        fn register(&self, shortcut: &str) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("register {shortcut}"));
+            match self.register_script.borrow_mut().pop_front() {
+                Some(Some(e)) => Err(e),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    #[test]
+    fn apply_shortcut_change_save_failure_rolls_back_registration() {
+        let actions = FakeShortcutActions::all_ok();
+        let save_err = AppError::new(codes::SETTINGS_UPDATE_FAILED, "磁盘写不进");
+
+        let result =
+            apply_shortcut_change("Cmd+Shift+V", "Cmd+Shift+Q", &actions, || Err(save_err));
+
+        let (err, status) = result.unwrap_err();
+        assert_eq!(
+            err.code, codes::SETTINGS_UPDATE_FAILED,
+            "返回的应是保存那个错误,不是注册错误"
+        );
+        assert_eq!(err.message, "磁盘写不进", "保存错误的文案原样透传,不改写");
+        assert_eq!(status, None, "回滚成功(旧值注册回来)→ 状态 None");
+        assert_eq!(
+            actions.calls(),
+            vec![
+                "unregister Cmd+Shift+V",
+                "register Cmd+Shift+Q",
+                "unregister Cmd+Shift+Q",
+                "register Cmd+Shift+V",
+            ],
+            "保存失败 → 注销新值 + 注册回旧值,调用序列要完整"
+        );
+    }
+
+    #[test]
+    fn apply_shortcut_change_save_failure_with_failed_rollback_keeps_reason() {
+        // 第 1 次 register(新值)成功,第 2 次(回滚旧值)失败
+        let actions = FakeShortcutActions::with_register_script(vec![None, Some("被占用")]);
+        let save_err = AppError::new(codes::SETTINGS_UPDATE_FAILED, "磁盘写不进");
+
+        let (err, status) =
+            apply_shortcut_change("Cmd+X", "Cmd+Y", &actions, || Err(save_err)).unwrap_err();
+
+        assert_eq!(
+            err.code, codes::SETTINGS_UPDATE_FAILED,
+            "回滚失败也不改变返回的错误:仍是保存那个"
+        );
+        assert_eq!(
+            status,
+            Some("注册快捷键 Cmd+X 失败: 被占用".to_string()),
+            "回滚也失败 → 状态记下旧值注册失败的原因"
+        );
+        assert_eq!(
+            actions.calls(),
+            vec![
+                "unregister Cmd+X",
+                "register Cmd+Y",
+                "unregister Cmd+Y",
+                "register Cmd+X",
+            ],
+            "保存失败 → 仍要尝试注销新值 + 注册回旧值"
+        );
+    }
+
+    #[test]
+    fn apply_shortcut_change_register_failure_rolls_back_and_reports_register_failed() {
+        // 第 1 次 register(新值)失败,回滚(旧值)成功
+        let actions = FakeShortcutActions::with_register_script(vec![Some("热键冲突")]);
+
+        let (err, status) =
+            apply_shortcut_change("Cmd+Shift+V", "Cmd+Shift+Q", &actions, || Ok(())).unwrap_err();
+
+        assert_eq!(
+            err.code, codes::SHORTCUT_REGISTER_FAILED,
+            "注册失败报 SHORTCUT_REGISTER_FAILED"
+        );
+        assert_eq!(err.message, "注册快捷键 Cmd+Shift+Q 失败: 热键冲突");
+        assert_eq!(status, None, "回滚成功 → 状态 None");
+        assert_eq!(
+            actions.calls(),
+            vec![
+                "unregister Cmd+Shift+V",
+                "register Cmd+Shift+Q",
+                "register Cmd+Shift+V",
+            ],
+            "注册新值失败 → 直接回滚旧值,不去注销没注册上的新值"
+        );
+    }
+
+    #[test]
+    fn apply_shortcut_change_register_failure_with_failed_rollback_keeps_reason() {
+        // 第 1 次 register(新值)失败,回滚(旧值)也失败
+        let actions =
+            FakeShortcutActions::with_register_script(vec![Some("热键冲突"), Some("被占用")]);
+
+        let (err, status) =
+            apply_shortcut_change("Cmd+X", "Cmd+Y", &actions, || Ok(())).unwrap_err();
+
+        assert_eq!(err.code, codes::SHORTCUT_REGISTER_FAILED);
+        assert_eq!(err.message, "注册快捷键 Cmd+Y 失败: 热键冲突");
+        assert_eq!(
+            status,
+            Some("注册快捷键 Cmd+X 失败: 被占用".to_string()),
+            "回滚也失败 → 状态记下旧值注册失败的原因"
+        );
+    }
+
+    #[test]
+    fn apply_shortcut_change_success_has_no_extra_calls() {
+        let actions = FakeShortcutActions::all_ok();
+        let mut saved = false;
+
+        let result = apply_shortcut_change("Cmd+Shift+V", "Cmd+Shift+Q", &actions, || {
+            saved = true;
+            Ok(())
+        });
+
+        assert!(result.is_ok(), "全部成功 → Ok,不带错误也不带状态");
+        assert!(saved, "save 恰好被调用一次");
+        assert_eq!(
+            actions.calls(),
+            vec!["unregister Cmd+Shift+V", "register Cmd+Shift+Q"],
+            "成功路径只有注销旧 + 注册新,没有任何多余的回滚调用"
+        );
+    }
+
+    #[test]
+    fn apply_shortcut_change_status_carrier_returns_to_none_after_failure_then_success() {
+        // 模拟命令层的写法:每次调用后把状态写进同一个载体(成功 → None,失败 → 编排算出的值)
+        let carrier: Mutex<Option<String>> = Mutex::new(None);
+
+        // 第一次:注册新值失败 + 回滚也失败 → 载体记下原因
+        let failing =
+            FakeShortcutActions::with_register_script(vec![Some("热键冲突"), Some("被占用")]);
+        match apply_shortcut_change("Cmd+X", "Cmd+Y", &failing, || Ok(())) {
+            Ok(()) => panic!("第一次应失败"),
+            Err((_, status)) => {
+                *carrier.lock().expect("测试辅助:写状态") = status;
+            }
+        }
+        assert_eq!(
+            carrier.lock().expect("测试辅助:读状态").as_deref(),
+            Some("注册快捷键 Cmd+X 失败: 被占用"),
+            "失败后状态记下回滚失败的原因"
+        );
+
+        // 第二次:同一载体上全部成功 → 状态归 None
+        let ok = FakeShortcutActions::all_ok();
+        match apply_shortcut_change("Cmd+X", "Cmd+Y", &ok, || Ok(())) {
+            Ok(()) => *carrier.lock().expect("测试辅助:写状态") = None,
+            Err((e, _)) => panic!("第二次应成功,却得到错误 {e:?}"),
+        }
+        assert!(
+            carrier.lock().expect("测试辅助:读状态").is_none(),
+            "先失败后成功 → 最终状态应是 None"
         );
     }
 }
