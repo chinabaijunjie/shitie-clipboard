@@ -4,6 +4,10 @@
  * 展示按内容类型分类的卡片统计 + 总条数 + 磁盘占用,
  * 提供「清除所有历史」按钮(二次确认)。
  *
+ * 统计加载失败时(error 非空)不渲染任何数字——stats 为 null 不代表
+ * 历史是空的,只是这次没读出来——统计区改显示「统计加载失败:<原因>」红字,
+ * 「清除所有历史」按钮同时禁用(不知道还剩多少条,不让盲删)。
+ *
  * 清除失败时面板内显示错误红字(不静默吞错),确认状态下按 Esc 取消;
  * 确认按钮写明置顶条数也会一起清除(含 N 条置顶)。
  *
@@ -20,6 +24,8 @@ interface StorageStatsPanelProps {
   byKind: StorageByKind
   storageBytes: number
   loading: boolean
+  /** 统计加载失败原因;非空时 stats 不可信,不渲染数字、禁用清除按钮 */
+  error: string | null
   /** 置顶条数(确认文字写明「含 N 条置顶」——置顶的也会一起清除) */
   pinned: number
   onClear: () => Promise<void>
@@ -64,6 +70,7 @@ export function StorageStatsPanel({
   byKind,
   storageBytes,
   loading,
+  error,
   pinned,
   onClear,
 }: StorageStatsPanelProps) {
@@ -103,16 +110,20 @@ export function StorageStatsPanel({
         <span className="pl-0.5 text-[10px] font-semibold uppercase tracking-[0.05em] text-text-tertiary">
           已存储数据
         </span>
-        {!loading && (
+        {!loading && !error && (
           <span className="text-[10px] text-text-tertiary">
             共 {total} 条 · {formatBytes(storageBytes)}
           </span>
         )}
       </div>
 
-      {/* 分类卡片网格 */}
+      {/* 分类卡片网格;统计加载失败时数字不可信,整块换成错误说明 */}
       {loading ? (
         <div className="py-4 text-center text-[10px] text-text-tertiary">统计中…</div>
+      ) : error ? (
+        <p role="alert" className="py-2 text-center text-[10px] text-destructive">
+          统计加载失败:{error}
+        </p>
       ) : (
         <div className="grid grid-cols-4 gap-1.5">
           <StatCard icon={Type} label="文字" count={byKind.text + byKind.rich} />
@@ -134,12 +145,13 @@ export function StorageStatsPanel({
           </p>
         )}
         {!confirming ? (
+          // 统计加载失败时也禁用:不知道还剩多少条,不让盲删
           <button
             onClick={() => {
               setClearError(null)
               setConfirming(true)
             }}
-            disabled={loading || total === 0}
+            disabled={loading || error !== null || total === 0}
             className="flex w-full items-center justify-center gap-1 rounded-card-small border border-divider py-1.5 text-[11px] text-destructive transition-colors duration-fast hover:bg-destructive/10 disabled:opacity-40"
           >
             <Trash2 className="h-3 w-3" aria-hidden />

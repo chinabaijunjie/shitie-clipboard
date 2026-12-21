@@ -62,7 +62,7 @@ export function SettingsPanel({ settings, onUpdate, onBack }: SettingsPanelProps
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState<string | null>(null)
   const shortcutRef = useRef<HTMLDivElement>(null)
-  const { stats, loading: statsLoading, clearAll } = useStorageStats()
+  const { stats, loading: statsLoading, error: statsError, clearAll } = useStorageStats()
   // 「向下滚动查看更多」:内容折叠且用户还没滚过时,在滚动区底部给个提示
   const { ref: scrollRef, onScroll, hintVisible } = useScrollBottomHint()
 
@@ -327,6 +327,7 @@ export function SettingsPanel({ settings, onUpdate, onBack }: SettingsPanelProps
           storageBytes={stats?.storageBytes ?? 0}
           pinned={stats?.pinned ?? 0}
           loading={statsLoading}
+          error={statsError}
           onClear={clearAll}
         />
 

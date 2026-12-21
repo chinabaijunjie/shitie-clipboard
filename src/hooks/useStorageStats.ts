@@ -4,6 +4,8 @@
  * 职责(单一):加载存储统计数据 + 清除后刷新。
  * - 初次加载:invoke('get_storage_stats')
  * - 清除历史:invoke('clear_history') → 成功后 refresh
+ * - 加载失败:console.error 留档,同时把可展示的原因放进 error——
+ *   stats 为 null 不代表历史是空的,只是这次没读出来
  *
  * 不关心 UI 怎么展示(那是 StorageStatsPanel 的事)。
  */
@@ -12,10 +14,13 @@ import { useCallback, useEffect, useState } from 'react'
 import { call } from '@core/api'
 import { StorageStatsSchema } from '@core/types/models'
 import type { StorageStats } from '@core/types/models'
+import { toErrorMessage } from '@lib/utils'
 
 export interface UseStorageStatsResult {
   stats: StorageStats | null
   loading: boolean
+  /** 最近一次统计加载的失败原因;null 表示当前 stats 可用 */
+  error: string | null
   /** 重新加载统计数据 */
   refresh: () => Promise<void>
   /** 清空所有历史(调后端 clear_history),成功后自动刷新 */
@@ -25,6 +30,7 @@ export interface UseStorageStatsResult {
 export function useStorageStats(): UseStorageStatsResult {
   const [stats, setStats] = useState<StorageStats | null>(null)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -32,8 +38,10 @@ export function useStorageStats(): UseStorageStatsResult {
       // §8 边界校验:后端响应进入即用 Zod 校验
       const parsed = StorageStatsSchema.parse(raw)
       setStats(parsed)
+      setError(null)
     } catch (e) {
       console.error('[useStorageStats] 加载统计失败:', e)
+      setError(toErrorMessage(e))
     } finally {
       setLoading(false)
     }
@@ -49,5 +57,5 @@ export function useStorageStats(): UseStorageStatsResult {
     await refresh()
   }, [refresh])
 
-  return { stats, loading, refresh, clearAll }
+  return { stats, loading, error, refresh, clearAll }
 }

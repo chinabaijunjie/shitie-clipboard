@@ -1,9 +1,11 @@
 /**
- * StorageStatsPanel 组件测试 — 清除历史三件事
+ * StorageStatsPanel 组件测试 — 清除历史三件事 + 统计加载失败展示
  *
  * - 失败吭声:onClear 拒绝 → 面板内出现「清除失败:…」红字,确认框退回
  * - Esc 取消:确认状态下按 Esc 回到未确认;清除进行中不响应
  * - 确认文字写明置顶数:「含 N 条置顶」(照旧全部清掉但要说清楚)
+ * - 统计加载失败:error 非空 → 显示「统计加载失败:<原因>」,不渲染假的
+ *   「0 条」数字,清除按钮禁用;error 为 null → 数字照常
  *
  * 直渲染真实组件,onClear 用 vi.fn()(成功 resolve / 失败 reject),
  * 按键用 @testing-library/user-event,真实计时器,不造假时钟。
@@ -29,6 +31,7 @@ function baseProps(overrides: Partial<PanelProps> = {}): PanelProps {
     byKind: baseByKind,
     storageBytes: 2048,
     loading: false,
+    error: null,
     pinned: 0,
     onClear: vi.fn().mockResolvedValue(undefined),
     ...overrides,
@@ -155,5 +158,46 @@ describe('StorageStatsPanel(清除历史)', () => {
     await user.click(screen.getByRole('button', { name: '清除所有历史' }))
     expect(screen.queryByText(/清除失败/)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '确定清除?不可撤销' })).toBeInTheDocument()
+  })
+})
+
+describe('StorageStatsPanel(统计加载失败展示)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('加载失败:显示「统计加载失败:<原因>」红字,不出现假的「0 条」', () => {
+    render(<StorageStatsPanel {...baseProps({ error: '数据库打不开' })} />)
+    expect(screen.getByText('统计加载失败:数据库打不开')).toBeInTheDocument()
+    // 假数字一个都不许出现:顶部总条数行、卡片网格都不渲染
+    expect(screen.queryByText(/共 \d+ 条/)).not.toBeInTheDocument()
+    expect(screen.queryByText('文字')).not.toBeInTheDocument()
+    expect(screen.queryByText('图片')).not.toBeInTheDocument()
+  })
+
+  it('加载失败:清除按钮禁用(不知道还剩多少条,不让盲删)', () => {
+    render(<StorageStatsPanel {...baseProps({ error: '数据库打不开' })} />)
+    expect(screen.getByRole('button', { name: '清除所有历史' })).toBeDisabled()
+  })
+
+  it('加载失败时传了数字也不渲染(以 error 为准,不显示 42)', () => {
+    render(<StorageStatsPanel {...baseProps({ error: '数据库打不开', total: 42 })} />)
+    expect(screen.getByText('统计加载失败:数据库打不开')).toBeInTheDocument()
+    expect(screen.queryByText('42')).not.toBeInTheDocument()
+  })
+
+  it('加载成功(error 为 null):数字照常,清除按钮按原有规则可用', () => {
+    render(<StorageStatsPanel {...baseProps({ error: null })} />)
+    expect(screen.queryByText(/统计加载失败/)).not.toBeInTheDocument()
+    expect(screen.getByText('共 42 条 · 2.0 KB')).toBeInTheDocument()
+    expect(screen.getByText('12')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '清除所有历史' })).toBeEnabled()
+  })
+
+  it('加载中仍显示「统计中…」,错误行不抢先出现', () => {
+    render(<StorageStatsPanel {...baseProps({ loading: true, error: null })} />)
+    expect(screen.getByText('统计中…')).toBeInTheDocument()
+    expect(screen.queryByText(/统计加载失败/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/共 \d+ 条/)).not.toBeInTheDocument()
   })
 })
