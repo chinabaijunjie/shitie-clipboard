@@ -15,12 +15,15 @@ fn db() -> Connection {
 
 /// 测试用 images_dir(独立前缀 `clipboard-items-deltest-`,便于测后清理甄别)。
 fn test_images_dir() -> std::path::PathBuf {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "clipboard-items-deltest-{}",
+        "clipboard-items-deltest-{}-{}-{}",
+        std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).unwrap();
     dir

@@ -408,6 +408,27 @@ mod tests {
         assert!(images_dir.join(meta.rel_path.as_str()).exists(), "引用数 2 应保留磁盘文件");
     }
 
+    /// 回归:目录名 = 前缀 + 进程号 + 纳秒时间戳 + 进程内自增序号,本机墙钟只有微秒精度,
+    /// 并行调用会拿到同一个纳秒值,序号必须兜底保证唯一。
+    /// 固定纳秒值顺序调用 200 次(不创建任何目录),名字必须两两不同;
+    /// 前缀断言(含尾部连字符)同时钉住四段都在,哪一段被删都会红。
+    #[test]
+    fn tempdir_name_fixed_nanos_200_calls_all_distinct() {
+        let prefix = format!("clipboard-test-{}-1000000-", std::process::id());
+        let mut names: Vec<String> = Vec::with_capacity(200);
+        for _ in 0..200 {
+            let name = tempdir_name(1_000_000);
+            assert!(
+                name.starts_with(&prefix),
+                "目录名应以 \"clipboard-test-<pid>-1000000-\" 开头,实际 {name}"
+            );
+            names.push(name);
+        }
+        names.sort();
+        let dup_count = names.windows(2).filter(|pair| pair[0] == pair[1]).count();
+        assert_eq!(dup_count, 0, "200 次调用应得到 200 个互不相同的目录名,重复对数={dup_count}");
+    }
+
     // ===== 测试辅助 =====
 
     /// 用 image crate 生成合法的 2x2 红色 PNG(可靠,避免手写/解码字节出错)。
@@ -425,16 +446,26 @@ mod tests {
         bytes
     }
 
-    /// 测试用临时目录(每个测试独立,自动清理)。
+    /// 测试临时目录的名字:前缀 + 进程号 + 纳秒时间戳 + 进程内自增序号
+    /// (本机墙钟只有微秒精度,并行调用会拿到同一个纳秒值,序号保证进程内必然唯一)
+    fn tempdir_name(nanos: u128) -> String {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        format!(
+            "clipboard-test-{}-{}-{}",
+            std::process::id(),
+            nanos,
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )
+    }
+
+    /// 测试用临时目录(每个调用独立、并行不撞名;不自动清理)。
     fn tempdir_for_test() -> std::path::PathBuf {
         let mut dir = std::env::temp_dir();
-        dir.push(format!(
-            "clipboard-test-{}-{}",
-            std::process::id(),
+        dir.push(tempdir_name(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
