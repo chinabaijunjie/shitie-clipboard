@@ -21,22 +21,30 @@ import {
   threeTextItems,
 } from '@/test/spotlightTestKit'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { SpotlightPanel } from '@components/SpotlightPanel'
 
 // listen mock:捕获 clipboard://added 与 window://shown 的回调(分别存进
 // fakeBackend.state.listenCallback / shownCallback,供用例手动触发后端 emit);
-// 其它事件名的注册照常返回注销函数。
+// 注销函数只清自己这个事件名的槽位(面板同时挂着两个监听,卸载一个不该抹掉另一个);
+// 其它事件名的注册照常返回注销函数(空操作)。
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async (_event: string, cb: (event: { payload: unknown }) => void) => {
-    if (_event === 'clipboard://added') fakeBackend.state.listenCallback = cb
-    if (_event === 'window://shown') fakeBackend.state.shownCallback = cb
-    return () => {
-      fakeBackend.state.listenCallback = null
-      fakeBackend.state.shownCallback = null
+    if (_event === 'clipboard://added') {
+      fakeBackend.state.listenCallback = cb
+      return () => {
+        fakeBackend.state.listenCallback = null
+      }
     }
+    if (_event === 'window://shown') {
+      fakeBackend.state.shownCallback = cb
+      return () => {
+        fakeBackend.state.shownCallback = null
+      }
+    }
+    return () => {}
   }),
 }))
 
@@ -44,7 +52,15 @@ vi.mock('@tauri-apps/api/event', () => ({
 // 否则组件里的 InvokeError 是 undefined,instanceof 判别走不通(兜底路径用例需要真类)
 vi.mock('@core/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@core/api')>()),
-  call: async (cmd: string, args?: Record<string, unknown>) => fakeBackend.handle(cmd, args),
+  call: async (cmd: string, args?: Record<string, unknown>) => {
+    // 命令闸门:用例先把未决 Promise 挂到 gates[cmd],该命令在放行前一直悬着(取到即删,一次性)
+    const gate = fakeBackend.state.gates[cmd]
+    if (gate) {
+      delete fakeBackend.state.gates[cmd]
+      await gate
+    }
+    return fakeBackend.handle(cmd, args)
+  },
 }))
 
 // convertFileSrc 依赖 Tauri 运行时,测试环境 mock 掉(照 ClipboardList.test.tsx)
@@ -461,5 +477,110 @@ describe('面板呼出复位选中(window://shown)与搜索框属性', () => {
     expect(input.getAttribute('spellcheck')).toBe('false')
     expect(input.getAttribute('autocorrect')).toBe('off')
     expect(input.getAttribute('autocapitalize')).toBe('off')
+  })
+
+  // 搜索态呼出的复位——上次搜索词残留(失焦隐藏/收起面板都不会自动清)时,呼出必须
+  // 退出搜索:搜索框清空、列表清空后重拉全量(而不是沿用旧搜索结果),全量列表到达后
+  // 回落 effect 把第 0 条(最新一条)选中;呼出本身不发搜索,只补一次 list_items。
+  it('搜索态呼出:搜索词清空、列表回到全量、选中落到最新一条', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    const input = getSearchInput()
+    await user.click(input)
+    await user.keyboard('第二')
+    await screen.findByText('已加载全部 1 条') // 搜索已生效:只剩第二条
+    expect(selectedRowTitle()).toBe('第二条')
+    const searchCallsBefore = callsOf('search_items').length
+
+    await firePanelShown()
+    expect(input.value).toBe('') // 搜索词已清空
+    await screen.findByText('已加载全部 3 条') // 全量列表回来了
+    expect(selectedRowTitle()).toBe('第一条') // 选中落到最新一条
+    expect(callsOf('search_items')).toHaveLength(searchCallsBefore) // 呼出不发搜索
+    expect(callsOf('list_items').length).toBeGreaterThan(0) // 补拉全量
+  })
+
+  // 呼出后全量列表还没回来的窗口期,列表是空的 → 回车必须空转
+  // (「列表空 → 按键空转」守卫生效),不能回填旧搜索结果、也不该藏窗口;
+  // 放行后全量列表到达,选中落第 0 条(最新一条)。
+  it('全量列表还没回来时按回车:不回填旧搜索结果', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    const input = getSearchInput()
+    await user.click(input)
+    await user.keyboard('第二')
+    await screen.findByText('已加载全部 1 条')
+    expect(selectedRowTitle()).toBe('第二条')
+
+    // list_items 挂闸门:呼出触发的重拉在放行前一直悬着,列表保持为空
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    fakeBackend.state.gates['list_items'] = gate
+
+    await firePanelShown()
+    await user.keyboard('{Enter}')
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(callsOf('copy_back')).toHaveLength(0) // 旧搜索结果没有被回填
+    expect(callsOf('hide_window')).toHaveLength(0) // 面板也没有被藏
+
+    release()
+    await screen.findByText('已加载全部 3 条')
+    expect(selectedRowTitle()).toBe('第一条')
+  })
+
+  // 非搜索模式呼出不额外重拉列表(复位逻辑对非搜索态空转),选中复位行为照旧。
+  it('不在搜索模式时呼出:不额外重拉列表,选中照旧复位', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('第二条')
+
+    await firePanelShown()
+    expect(selectedRowTitle()).toBe('第一条')
+    expect(callsOf('list_items')).toHaveLength(0)
+  })
+
+  // 类型筛选 + 搜索 → 呼出:退出搜索(搜索框清空、重拉全量),但类型筛选保留;
+  // 搜索曾把被筛掉的条目带回来(搜索不带筛选口径),呼出复位后它必须再次消失。
+  it('类型筛选 + 搜索 → 呼出:退出搜索,筛选保留', async () => {
+    const user = userEvent.setup()
+    fakeBackend.state.items = [
+      makeItem(1, '文字甲', { lastCopiedAt: 1728800000300 }),
+      makeItem(2, '文字乙', { lastCopiedAt: 1728800000200 }),
+      makeItem(3, '图片丙', { lastCopiedAt: 1728800000100, contentKind: 'image' }),
+    ]
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    // 点「文字」筛选 → 只剩两条文字
+    await user.click(screen.getByRole('button', { name: '文字' }))
+    await screen.findByText('已加载全部 2 条')
+
+    // 搜索「丙」→ 搜索忽略筛选,图片丙回到列表
+    const input = getSearchInput()
+    await user.click(input)
+    await user.keyboard('丙')
+    await screen.findByText('图片丙', { selector: 'li span' })
+
+    await firePanelShown()
+    expect(input.value).toBe('') // 搜索词已清空
+    await screen.findByText('已加载全部 2 条') // 重拉的是筛选后的全量
+    expect(screen.queryByText('图片丙', { selector: 'li span' })).toBeNull() // 图片丙再次被筛掉
+    expect(callsOf('list_items').at(-1)?.args).toMatchObject({ kinds: ['text'] }) // 重拉带筛选口径
+    expect(selectedRowTitle()).toBe('文字甲') // 选中落筛选结果第 0 条
   })
 })

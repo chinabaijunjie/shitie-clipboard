@@ -123,6 +123,8 @@ export interface UseClipboardItemsResult {
   deleteItem: (id: number) => Promise<void>
   /** 搜索(空字符串/纯空白 = 清空搜索,回退全列表) */
   search: (query: string) => Promise<void>
+  /** 立即退出搜索模式并回到全量列表(面板呼出复位专用)。不在搜索模式时空转。失败置 error、不向上抛。 */
+  resetToFullList: () => Promise<void>
   /** 把指定 id 的条目移到列表最前(M3:回填后前置)。同步更新本地列表。 */
   moveToFront: (id: number) => void
   /** 切换置顶状态(置顶/取消置顶)。同步更新本地列表排序。失败抛错给调用方处理。 */
@@ -317,6 +319,19 @@ export function useClipboardItems(): UseClipboardItemsResult {
     }
   }, [])
 
+  // 面板呼出复位专用:立即退出搜索模式并重拉全量列表。
+  // 必须先把 items 清空再等列表回来:列表空着时组件的「列表空 → 按键空转」守卫(回填/删除/导航)
+  // 全部生效,呼出后立刻按回车不会回填旧搜索结果;全量列表到达后由选中回落 effect 自动选第 0 条。
+  // 复用 reload(读 ref、置 loading、按当前筛选拉第 0 页),失败由 reload 置 error 不上抛。
+  const resetToFullList = useCallback(async () => {
+    if (searchQueryRef.current === null) return // 非搜索模式:空转,不动列表也不发请求
+    searchQueryRef.current = null
+    setSearchQuery(null)
+    setItems([])
+    setTotal(0)
+    await reload()
+  }, [reload])
+
   // M3:把指定 id 的条目移到列表最前(回填后前置)
   const moveToFrontAction = useCallback((id: number) => {
     setItems((prev) => moveToFront(prev, id))
@@ -336,5 +351,5 @@ export function useClipboardItems(): UseClipboardItemsResult {
     )
   }, [])
 
-  return { items, loading, error, total, hasMore: items.length < total, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, moveToFront: moveToFrontAction, togglePin }
+  return { items, loading, error, total, hasMore: items.length < total, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, moveToFront: moveToFrontAction, togglePin }
 }

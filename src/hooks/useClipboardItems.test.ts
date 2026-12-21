@@ -14,6 +14,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { applyAddedItem, mergePage, moveToFront, removeItem, sortByPinned, useClipboardItems } from './useClipboardItems'
+import { call } from '@core/api'
 import type { ClipboardItem } from '@core/types'
 
 // ============================================================
@@ -400,6 +401,140 @@ describe('useClipboardItems 搜索状态机', () => {
 
     expect(result.current.items).toHaveLength(2)
     expect(result.current.items[0].id).toBe(2)
+  })
+})
+
+// ============================================================
+// resetToFullList(面板呼出复位专用)测试(renderHook)
+// ============================================================
+
+describe('useClipboardItems resetToFullList(呼出复位)', () => {
+  it('非搜索模式:空转——不重拉列表,items 引用不变', async () => {
+    mockState.callData = {
+      list_items: [makeItem(1, '第一条'), makeItem(2, '第二条'), makeItem(3, '第三条')],
+    }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    const itemsBefore = result.current.items
+    const listCallsBefore = vi.mocked(call).mock.calls.filter(([cmd]) => cmd === 'list_items').length
+
+    await act(async () => {
+      await result.current.resetToFullList()
+    })
+
+    expect(vi.mocked(call).mock.calls.filter(([cmd]) => cmd === 'list_items')).toHaveLength(listCallsBefore)
+    expect(result.current.items).toBe(itemsBefore)
+    expect(result.current.searchQuery).toBeNull()
+  })
+
+  it('搜索模式:同步清空列表并退出搜索,重拉在途;放行后拉回全量', async () => {
+    const fullList = [makeItem(1, '第一条'), makeItem(2, '第二条'), makeItem(3, '第三条')]
+    mockState.callData = {
+      list_items: fullList,
+      search_items: [makeItem(1, '第一条')],
+    }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    await act(async () => {
+      await result.current.search('第')
+    })
+    expect(result.current.searchQuery).toBe('第')
+    expect(result.current.items).toHaveLength(1)
+
+    // list_items 挂闸门:resetToFullList 触发的重拉在放行前一直悬着(返回 ListPage 形状)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mockState.callData.list_items = () => gate.then(() => ({ items: fullList, total: fullList.length }))
+
+    const searchCallsBefore = vi.mocked(call).mock.calls.filter(([cmd]) => cmd === 'search_items').length
+    let resetting!: Promise<void>
+    act(() => {
+      resetting = result.current.resetToFullList()
+    })
+    await flushAsync()
+
+    // 同步阶段:列表已清空、已退出搜索、请求在途;没有多发搜索(退出走的是 list_items)
+    expect(result.current.items).toEqual([])
+    expect(result.current.searchQuery).toBeNull()
+    expect(result.current.loading).toBe(true)
+    expect(vi.mocked(call).mock.calls.filter(([cmd]) => cmd === 'search_items')).toHaveLength(searchCallsBefore)
+
+    // 放行闸门 → 全量列表到达
+    release()
+    await act(async () => {
+      await resetting
+    })
+    expect(result.current.items.map((it) => it.id)).toEqual([1, 2, 3])
+    expect(result.current.loading).toBe(false)
+  })
+
+  it('重拉失败:error 置位、不向上抛、列表保持为空', async () => {
+    const fullList = [makeItem(1, '第一条'), makeItem(2, '第二条'), makeItem(3, '第三条')]
+    mockState.callData = {
+      list_items: fullList,
+      search_items: [makeItem(1, '第一条')],
+    }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    await act(async () => {
+      await result.current.search('第')
+    })
+    expect(result.current.searchQuery).toBe('第')
+    expect(result.current.items).toHaveLength(1)
+
+    // list_items 设成抛错的函数:重拉失败时错误落到 error,调用方 await 不到异常(不上抛)
+    mockState.callData.list_items = () => {
+      throw new Error('磁盘坏了')
+    }
+
+    await act(async () => {
+      await result.current.resetToFullList()
+    })
+
+    expect(result.current.error).toBe('磁盘坏了')
+    expect(result.current.items).toEqual([])
+    expect(result.current.loading).toBe(false)
+    expect(result.current.searchQuery).toBeNull()
+  })
+
+  it('保留类型筛选:退出搜索后重拉 list_items 仍带 kinds', async () => {
+    mockState.callData = {
+      list_items: [makeItem(1, '文字甲'), makeItem(2, '图片乙')],
+      search_items: [makeItem(2, '图片乙')],
+    }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    await act(async () => {
+      await result.current.setKindFilter(['text'])
+    })
+    await act(async () => {
+      await result.current.search('x')
+    })
+    expect(result.current.searchQuery).toBe('x')
+
+    await act(async () => {
+      await result.current.resetToFullList()
+    })
+
+    // resetToFullList 的那次重拉(最近一次 list_items)必须带着筛选口径
+    const lastListCall = vi.mocked(call).mock.calls.filter(([cmd]) => cmd === 'list_items').at(-1)
+    expect(lastListCall?.[1]).toMatchObject({ kinds: ['text'] })
+  })
+
+  it('引用稳定(useCallback,依赖 reload)', async () => {
+    mockState.callData = { list_items: [] }
+    const { result, rerender } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    const ref1 = result.current.resetToFullList
+    rerender()
+    expect(result.current.resetToFullList).toBe(ref1)
   })
 })
 

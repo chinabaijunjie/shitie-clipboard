@@ -149,11 +149,11 @@ interface SpotlightPanelProps {
 }
 
 export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
-  const { items, loading, error, total, hasMore, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, moveToFront, togglePin } = useClipboardItems()
+  const { items, loading, error, total, hasMore, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, moveToFront, togglePin } = useClipboardItems()
   // 监听线程是否已停止:应用级状态(useWatcherStopped 模块级闩锁),不随本面板卸载丢失
   const watcherStopped = useWatcherStopped()
   // 选中状态只存「条目 id」(WP-2 体检 I3):列表重排(置顶/回填前置/新条目插入/删除)时,
-  // 选中的自然是同一条;null = 从未选中。
+  // 选中的自然是同一条;null = 无选中行(呼出复位后的瞬态,或列表为空;非空列表会被下方回落 effect 自动补选第 0 条)。
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [probe, setProbe] = useState<ProbeStatus>('checking')
   const [actionError, setActionError] = useState<string | null>(null)
@@ -238,19 +238,24 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     if (selectedIndex >= 0) return
     if (items.length === 0) return
     setSelectedId(items[0].id)
-  }, [items, selectedId, selectedIndex])
+  }, [items, selectedIndex])
 
-  // 面板每次呼出 → 选中复位(呼出后直接回车,回填的必须是最新一条,不是上次的选中)。
+  // 面板每次呼出 → 选中复位 + 退出搜索(呼出后直接回车,回填的必须是最新一条,不是上次的选中/旧搜索结果)。
   // 后端 show_main_window(快捷键 toggle / 托盘 show / 启动可见的唯一显示入口)在发起显示时
-  // emit window://shown,这里收到后把选中清成「无选中」,上面现成的回落 effect 随即把第 0 条
-  // (最新一条;有置顶则是置顶区最上面那条)选中;列表为空则保持无选中。
+  // emit window://shown,这里收到后:清空搜索框、把选中清成「无选中」;若上次搜索词还残留
+  // (搜索态下失焦隐藏或收起面板都不会自动清它),resetToFullList 先把列表清空再重拉全量——
+  // 列表空着时按键全部空转,回车不会回填旧搜索结果;全量列表到达后,上面现成的回落 effect
+  // 把第 0 条(最新一条;有置顶则是置顶区最上面那条)选中;列表为空则保持无选中。
   // macOS 上面板实际显示要晚 PANEL_SHOW_DELAY,事件在发起显示时即发出、先于真实可见到达;
-  // 复位只看事件,提前到达无碍。
+  // 复位只看事件,提前到达无碍(setSearchText 在本就是空串时不重渲染,resetToFullList
+  // 自行判断是否在搜索模式,重复呼出也不会多发请求)。
   useEffect(() => {
     let disposed = false
     let unlisten: (() => void) | null = null
     listen<unknown>(TAURI_EVENTS.WINDOW_SHOWN, () => {
       setSelectedId(null)
+      setSearchText('')
+      void resetToFullList()
     })
       .then((off) => {
         // 异步拿到注销函数时组件可能已卸载(StrictMode 双挂载也会先走一次清理):
@@ -462,6 +467,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
           <div className="px-3 py-2">
             <div className="flex items-center gap-2 rounded-card border border-divider bg-card-raised px-3 py-1.5">
               <Search className="h-[13px] w-[13px] shrink-0 text-text-tertiary" aria-hidden />
+              {/* 关掉系统的拼写检查/自动更正/自动大写建议浮层——浮层会抢走 ↓ 和回车 */}
               <input
                 ref={searchInputRef}
                 type="text"
@@ -470,7 +476,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
                 placeholder="搜索剪贴板历史…  (按 / 快速聚焦)"
                 spellCheck={false}
                 autoCorrect="off"
-                autoCapitalize="off" // 关掉系统的拼写检查/自动更正/自动大写建议浮层——浮层会抢走 ↓ 和回车
+                autoCapitalize="off"
                 className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-text-tertiary focus:outline-none"
               />
               {searchQuery && (

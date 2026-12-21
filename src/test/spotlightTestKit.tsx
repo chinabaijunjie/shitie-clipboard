@@ -49,7 +49,9 @@ const fakeBackend = vi.hoisted(() => {
     listenCallback: ((event: { payload: unknown }) => void) | null
     /** 捕获 listen 注册的 window://shown 回调(用例可手动触发「面板已显示」);null = 未注册/已注销 */
     shownCallback: ((event: { payload: unknown }) => void) | null
-  } = { items: [], calls: [], nextDeleteError: null, listenCallback: null, shownCallback: null }
+    /** 按命令名的放行闸门:call mock 在调 handle 前取出并 await(取到即删,一次性);空对象 = 没有闸门 */
+    gates: Record<string, Promise<void>>
+  } = { items: [], calls: [], nextDeleteError: null, listenCallback: null, shownCallback: null, gates: {} }
 
   /** list_items 的 kinds 口径:不带前缀的值比 contentKind,subtype: 前缀的值比 contentSubtype(各条件任一命中即算匹配)。
    *  ⚠️ 与后端 kind_where 有一处差异:后端的普通值还要求「条目无子类型」,这里没做——现有夹具的条目都没有子类型,用例不受影响。 */
@@ -216,7 +218,7 @@ export function pinnedPlusTwo(): ClipboardItem[] {
 
 /**
  * 重置假后端状态(各测试文件 beforeEach 统一调):条目回默认三文本夹具,
- * 清空调用日志与「下一次 delete_item 的拒绝错误」「listen 捕获回调」两个状态。
+ * 清空调用日志与「下一次 delete_item 的拒绝错误」「listen 捕获回调」「命令闸门」状态。
  */
 export function resetFakeBackend(): void {
   fakeBackend.state.items = threeTextItems()
@@ -224,6 +226,7 @@ export function resetFakeBackend(): void {
   fakeBackend.state.nextDeleteError = null
   fakeBackend.state.listenCallback = null
   fakeBackend.state.shownCallback = null
+  fakeBackend.state.gates = {}
 }
 
 /**
