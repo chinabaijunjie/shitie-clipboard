@@ -3,7 +3,8 @@
 //! M3 新增。核心职责:
 //! - `toggle_window`:全局快捷键 / 托盘左键 → 根据可见性 show+focus / hide
 //! - `hide_main_window`:统一 hide 入口(带 SUPPRESS_BLUR_HIDE guard 防 Focused(false) 连锁)
-//! - `show_main_window`:show + focus + 清 guard
+//! - `show_main_window`:show + focus + 清 guard;仅「不可见 → 可见」转变时发
+//!   WINDOW_SHOWN_EVENT,已可见时只把面板提到前面、不发事件
 //!
 //! 🔴 关键陷阱(Tauri 2 已知行为):hide() 会触发 Focused(false) → 如果失焦 handler 也调
 //! hide(),会连锁抖动。解决方案:全局 AtomicBool guard,程序主动 hide 前置位,Focused(false)
@@ -95,6 +96,16 @@ pub fn hide_main_window<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// 判断这一次 show 要不要发「面板已显示」事件(纯函数,可单测)。
+///
+/// - Some(false):之前不可见 → 发(这是一次新的呼出)
+/// - Some(true):之前已可见 → 不发(托盘「显示剪贴板」只是把面板提到前面,
+///   不该冲掉用户手工选中的那条)
+/// - None:可见性读不到 → 发(按刚呼出处理;宁可多复位一次,也不让呼出复位失效)
+pub fn should_notify_window_shown(was_visible: Option<bool>) -> bool {
+    !was_visible.unwrap_or(false)
+}
+
 /// 通知前端「面板已显示」(面板发起显示时发出,前端据此把选中复位到第 0 条)。
 ///
 /// 事实说明:macOS 上面板实际显示要晚 PANEL_SHOW_DELAY(macos_panel.rs),
@@ -114,11 +125,16 @@ fn notify_window_shown<R: Runtime>(app: &AppHandle<R>) {
 /// 其他平台走 Tauri 原生 show + set_focus。
 ///
 /// 这是「让面板出现」的唯一总入口(快捷键 toggle / 托盘 show / 启动可见都走它),
-/// 末尾统一发 WINDOW_SHOWN_EVENT,前端据此把选中复位到第 0 条。
+/// 仅在「不可见 → 可见」这一次转变时发 WINDOW_SHOWN_EVENT,前端据此把选中复位到第 0 条;
+/// 面板本来已可见时(如托盘「显示剪贴板」)不发,只把面板提到前面,避免冲掉用户手工选中。
 ///
 /// ⚠️ macOS 绝不能用 `set_focus()`(底层 makeKeyAndOrderFront + activateIgnoringOtherApps:YES,
 /// 会激活 app → 切到 app 的 Space → 全屏应用被挤走)。调研见 fullscreen-research.md。
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
+    // 显示之前先读可见性:判断这次是「新的呼出」还是「已可见时再显示」
+    let was_visible = app
+        .get_webview_window(MAIN_WINDOW)
+        .and_then(|win| win.is_visible().ok());
     #[cfg(target_os = "macos")]
     {
         crate::macos_panel::show_panel(app);
@@ -134,8 +150,11 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
             }
         }
     }
-    // 面板发起显示:发 window://shown,前端把选中复位到第 0 条
-    notify_window_shown(app);
+    // 仅「不可见 → 可见」时发 window://shown,前端把选中复位到第 0 条;
+    // 已可见时(托盘「显示剪贴板」)不发,保留用户手工选中的那条
+    if should_notify_window_shown(was_visible) {
+        notify_window_shown(app);
+    }
     // 清 guard:窗口已显示,后续失焦是真实用户操作,应该正常响应
     SUPPRESS_BLUR_HIDE.store(false, Ordering::SeqCst);
 }
@@ -254,5 +273,23 @@ mod tests {
         assert!(!should_hide_on_blur(true));
         // 恢复
         SUPPRESS_BLUR_HIDE.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn should_notify_window_shown_hidden_before_show() {
+        // 之前不可见 → 这是一次新的呼出,要发
+        assert_eq!(should_notify_window_shown(Some(false)), true);
+    }
+
+    #[test]
+    fn should_notify_window_shown_visible_before_show() {
+        // 之前已可见 → 托盘「显示剪贴板」只是提到前面,不发(不冲掉手工选中)
+        assert_eq!(should_notify_window_shown(Some(true)), false);
+    }
+
+    #[test]
+    fn should_notify_window_shown_unknown_visibility() {
+        // 可见性读不到 → 按刚呼出处理,发(宁可多复位一次,不让呼出复位失效)
+        assert_eq!(should_notify_window_shown(None), true);
     }
 }
