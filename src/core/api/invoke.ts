@@ -22,6 +22,7 @@
  *   }
  */
 import { invoke } from '@tauri-apps/api/core'
+import { toErrorMessage } from '@core/utils'
 
 // ============================================================
 // 错误码(与 Rust src-tauri/src/error.rs codes 模块镜像)
@@ -103,7 +104,7 @@ export async function call<T>(cmd: string, args?: Record<string, unknown>): Prom
     // 非预期格式(如 Rust panic / 序列化失败),归为 UNKNOWN
     throw new InvokeError(
       InvokeErrorCode.UNKNOWN,
-      e instanceof Error ? e.message : String(e),
+      toErrorMessage(e),
     )
   }
 }

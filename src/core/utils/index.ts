@@ -4,15 +4,13 @@
  * 业务工程起步时，在此追加业务工具（如格式化 / 校验）。
  */
 
-/** 从 unknown 解包出错误消息（Error 用 .message，其他转字符串）。 */
-export function unwrapErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message
-  if (typeof err === 'string') return err
-  try {
-    return JSON.stringify(err)
-  } catch {
-    return String(err)
-  }
+/**
+ * 把 `catch` 到的任意值(unknown)转成可展示的错误文案:
+ * `Error` 实例取 `message`,其余(字符串 / 对象 / null / undefined)走 `String()` 兜底。
+ * 各处 `catch` 统一从这里取文案,保证同一来源同一写法。
+ */
+export function toErrorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
 }
 
 /** 生成 UUID v4（无需依赖 uuid 库，crypto.randomUUID 浏览器原生支持）。 */

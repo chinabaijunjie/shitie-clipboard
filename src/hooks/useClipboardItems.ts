@@ -17,7 +17,7 @@ import { call } from '@core/api'
 import { TAURI_EVENTS } from '@core/events'
 import { ClipboardItemSchema, ListPageSchema } from '@core/types'
 import type { ClipboardItem } from '@core/types'
-import { toErrorMessage } from '@lib/utils'
+import { toErrorMessage } from '@core/utils'
 
 import { subscribeTauriEvent } from './useTauriEvent'
 

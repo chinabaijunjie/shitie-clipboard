@@ -14,7 +14,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { call } from '@core/api'
 import { StorageStatsSchema } from '@core/types/models'
 import type { StorageStats } from '@core/types/models'
-import { toErrorMessage } from '@lib/utils'
+import { toErrorMessage } from '@core/utils'
 
 export interface UseStorageStatsResult {
   stats: StorageStats | null

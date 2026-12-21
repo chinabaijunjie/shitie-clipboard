@@ -448,7 +448,7 @@ describe('SpotlightPanel 事件监听注册失败显示(集成)', () => {
       expect(statusEl.textContent).toBe(EVENTS_FAILED_LABEL)
       // 那行字(及其外层)不在任何 button 里:与快捷键提示(可点直达设置)不同,这块不可点
       expect(statusEl.closest('button')).toBeNull()
-      // 琥珀色走主题 CSS 变量(浅色主题取更深的金色,不再写死浅金)
+      // 琥珀色走主题 CSS 变量 --badge-gold,深浅两个主题取值不同(浅色主题取更深的金色)
       expect(statusEl.getAttribute('style')).toContain('var(--badge-gold)')
     } finally {
       vi.useRealTimers()

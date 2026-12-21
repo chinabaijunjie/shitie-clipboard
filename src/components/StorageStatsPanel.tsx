@@ -18,6 +18,7 @@ import { FileText, Image as ImageIcon, Link2, FileCode, Layers, Type, Trash2, ty
 
 import { cn } from '@lib/utils'
 import type { StorageByKind } from '@core/types/models'
+import { toErrorMessage } from '@core/utils'
 
 interface StorageStatsPanelProps {
   total: number
@@ -85,7 +86,7 @@ export function StorageStatsPanel({
       setClearError(null)
     } catch (e) {
       console.error('[StorageStatsPanel] 清除历史失败:', e)
-      setClearError(`清除失败:${e instanceof Error ? e.message : String(e)}`)
+      setClearError(`清除失败:${toErrorMessage(e)}`)
     } finally {
       setClearing(false)
       setConfirming(false)

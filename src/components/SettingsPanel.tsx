@@ -23,6 +23,7 @@ import { cn } from '@lib/utils'
 import { WINDOW_OPACITY_OPTIONS } from '@core/theme'
 import { isValidShortcut, parseKeyEvent, formatShortcut } from '@core/settings/shortcut'
 import type { Settings } from '@core/settings/models'
+import { toErrorMessage } from '@core/utils'
 import { ThemeSwitcher } from '@components/ThemeSwitcher'
 import { StorageStatsPanel } from '@components/StorageStatsPanel'
 import { useScrollBottomHint } from '@hooks/useScrollBottomHint'
@@ -123,7 +124,7 @@ export function SettingsPanel({ settings, onUpdate, onBack }: SettingsPanelProps
         setSaved('已保存')
         window.setTimeout(() => setSaved(null), 2000)
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e))
+        setError(toErrorMessage(e))
       }
     },
     [settings, onUpdate],
@@ -143,7 +144,7 @@ export function SettingsPanel({ settings, onUpdate, onBack }: SettingsPanelProps
         setAutostartEnabled(true)
       }
     } catch (e) {
-      setError(`自启设置失败:${e instanceof Error ? e.message : String(e)}`)
+      setError(`自启设置失败:${toErrorMessage(e)}`)
     }
   }, [autostartEnabled])
 

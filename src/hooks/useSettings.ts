@@ -13,6 +13,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { call, InvokeError, InvokeErrorCode } from '@core/api'
 import { SettingsSchema } from '@core/settings/models'
 import type { Settings } from '@core/settings/models'
+import { toErrorMessage } from '@core/utils'
 
 export interface UseSettingsResult {
   settings: Settings | null
@@ -42,7 +43,7 @@ export function useSettings(): UseSettingsResult {
         }
       } catch (e) {
         if (!cancelled) {
-          setError(e instanceof Error ? e.message : String(e))
+          setError(toErrorMessage(e))
           setLoading(false)
         }
       }
