@@ -22,6 +22,11 @@ import { ArrowLeft, Check } from 'lucide-react'
 import { cn } from '@lib/utils'
 import { WINDOW_OPACITY_OPTIONS } from '@core/theme'
 import { isValidShortcut, parseKeyEvent, formatShortcut } from '@core/settings/shortcut'
+import {
+  formatShortcutForDisplay,
+  getShortcutDisplayPlatform,
+} from '@core/settings/shortcutDisplay'
+import type { ShortcutDisplayPlatform } from '@core/settings/shortcutDisplay'
 import type { Settings } from '@core/settings/models'
 import { toErrorMessage } from '@core/utils'
 import { ThemeSwitcher } from '@components/ThemeSwitcher'
@@ -33,7 +38,15 @@ interface SettingsPanelProps {
   settings: Settings
   onUpdate: (newSettings: Settings) => Promise<void>
   onBack: () => void
+  /** 显示平台写法;测试注入用,缺省读 navigator */
+  shortcutDisplayPlatform?: ShortcutDisplayPlatform
 }
+
+/**
+ * macOS 冲突提示:系统接口不报「快捷键已被别的应用占用」,常驻一行小字提前告知。
+ * 只在 mac 平台显示;导出供测试断言。
+ */
+export const SHORTCUT_CONFLICT_HINT = '按了没反应？可能与其它应用的快捷键冲突，换一组试试'
 
 /** 下拉选项常量 */
 const MAX_ITEMS_OPTIONS = [10, 20, 50, 100, 200, 500, 1000]
@@ -51,7 +64,14 @@ const STORAGE_OPTIONS = [
   { value: 500, label: '500 MB' },
 ]
 
-export function SettingsPanel({ settings, onUpdate, onBack }: SettingsPanelProps) {
+export function SettingsPanel({
+  settings,
+  onUpdate,
+  onBack,
+  shortcutDisplayPlatform,
+}: SettingsPanelProps) {
+  // 存储写法只在这里转成显示写法;pendingShortcut / settings.shortcut 保存的仍是存储写法
+  const displayPlatform = shortcutDisplayPlatform ?? getShortcutDisplayPlatform()
   const [autostartEnabled, setAutostartEnabled] = useState(false)
   const [autostartLoading, setAutostartLoading] = useState(true)
   // 开发构建(tauri dev)禁用自启:autostart 注册的是「当前可执行文件路径」,
@@ -219,7 +239,11 @@ export function SettingsPanel({ settings, onUpdate, onBack }: SettingsPanelProps
             />
           )}
         </SettingRow>
-        <SettingRow label="唤起快捷键" desc="全局快捷键,随时唤起/隐藏窗口">
+        <SettingRow
+          label="唤起快捷键"
+          desc="全局快捷键,随时唤起/隐藏窗口"
+          hint={displayPlatform === 'mac' ? SHORTCUT_CONFLICT_HINT : undefined}
+        >
           {shortcutEditing ? (
             <div className="flex items-center gap-1">
               <div
@@ -229,7 +253,9 @@ export function SettingsPanel({ settings, onUpdate, onBack }: SettingsPanelProps
                   pendingShortcut ? 'text-foreground' : 'text-text-tertiary',
                 )}
               >
-                {pendingShortcut || '按下快捷键…'}
+                {pendingShortcut
+                  ? formatShortcutForDisplay(pendingShortcut, displayPlatform)
+                  : '按下快捷键…'}
               </div>
               <button
                 onClick={confirmShortcut}
@@ -256,7 +282,7 @@ export function SettingsPanel({ settings, onUpdate, onBack }: SettingsPanelProps
               }}
               className="rounded-card-small border border-border px-2 py-0.5 text-[11px] text-foreground transition-colors duration-fast hover:border-primary"
             >
-              {settings.shortcut}
+              {formatShortcutForDisplay(settings.shortcut, displayPlatform)}
             </button>
           )}
         </SettingRow>
@@ -373,10 +399,12 @@ function SettingGroupTitle({ children }: { children: React.ReactNode }) {
 function SettingRow({
   label,
   desc,
+  hint,
   children,
 }: {
   label: string
   desc: string
+  hint?: string
   children: React.ReactNode
 }) {
   return (
@@ -384,6 +412,11 @@ function SettingRow({
       <div className="mr-3">
         <div className="text-xs font-medium text-foreground">{label}</div>
         <div className="mt-0.5 text-[10px] text-text-tertiary">{desc}</div>
+        {hint && (
+          <div data-testid="setting-row-hint" className="mt-0.5 text-[10px] text-text-tertiary">
+            {hint}
+          </div>
+        )}
       </div>
       <div className="shrink-0">{children}</div>
     </div>
