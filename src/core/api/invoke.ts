@@ -10,7 +10,7 @@
  * - 本封装把 reject 包成 InvokeError 异常,前端用 try/catch 捕获
  *
  * ⚠️ 错误码两端镜像:本文件 InvokeErrorCode ↔ Rust `error.rs` codes 模块。
- *    新增/删除错误码必须两端同步(constraints.md 错误码镜像契约)。
+ *    新增/删除错误码必须两端同步(两端错误码镜像契约)。
  *
  * 用法:
  *   import { call } from '@core/api/invoke'

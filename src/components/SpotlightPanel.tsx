@@ -9,7 +9,7 @@
  * - 键盘交互:↑↓ 导航 / ⏎ 回填 / ⌫ 删除
  * - 探活:ping 探活(列表加载成功即代表就绪)
  *
- * 探活机制(constraints.md「Tauri v2 setup 时序坑」):用 invoke 调通即就绪。
+ * 探活机制(Tauri v2 setup 时序坑):用 invoke 调通即就绪。
  *
  * 模块化(§1.21):本组件是容器,数据逻辑在 hook,展示在 ClipboardList/
  * ItemPreviewPanel,键盘导航边界计算在 nextIndex 纯函数(可单测)。

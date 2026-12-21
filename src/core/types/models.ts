@@ -1,7 +1,7 @@
 /**
  * 业务数据模型类型(前端侧)
  *
- * 与 Rust 侧 serde 序列化输出对齐(m1-plan.md 第三节)。
+ * 与 Rust 侧 serde 序列化输出对齐。
  * Rust: src-tauri/src/models.rs ClipboardItem。
  *
  * 字段全 readonly:编译期阻止 mutate(§8 不可变性原则)。
