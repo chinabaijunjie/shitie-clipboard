@@ -14,14 +14,11 @@
  * 模块化(§1.21):本组件是容器,数据逻辑在 hook,展示在 ClipboardList/
  * ItemPreviewPanel,键盘导航边界计算在 nextIndex 纯函数(可单测)。
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { Settings, Search, Type, FileText, Image as ImageIcon, Layers, Link2, FileCode } from 'lucide-react'
 
-import { call, InvokeError, InvokeErrorCode } from '@core/api'
 import { TAURI_EVENTS } from '@core/events'
-import { hideWindow } from '@core/window'
 import { APP_VERSION } from '@core/constants'
-import { toErrorMessage } from '@core/utils'
 import { cn } from '@lib/utils'
 import { useClipboardItems } from '@hooks/useClipboardItems'
 import { useTauriEvent } from '@hooks/useTauriEvent'
@@ -31,28 +28,18 @@ import { ClipboardList } from '@components/ClipboardList'
 import { ItemPreviewPanel } from '@components/ItemPreviewPanel'
 import { statusIndicator } from '@components/spotlight/status'
 import { StatusIndicatorView } from '@components/spotlight/StatusIndicatorView'
-import { nextIndex, hasCommandModifier } from '@components/spotlight/keyboard'
 import { useProbeStatus } from '@components/spotlight/useProbeStatus'
 import { useShortcutStatus } from '@components/spotlight/useShortcutStatus'
 import { useActionError } from '@components/spotlight/useActionError'
 import { usePanelSelection } from '@components/spotlight/usePanelSelection'
 import { usePanelSearch } from '@components/spotlight/usePanelSearch'
+import { usePanelActions } from '@components/spotlight/usePanelActions'
+import { usePanelKeyboard } from '@components/spotlight/usePanelKeyboard'
 
 // 状态位与键盘的纯逻辑实现在 spotlight/ 下,这里保留原有导出,调用方与测试的 import 路径不变
 export type { ProbeStatus, StatusKind, StatusIndicator } from '@components/spotlight/status'
 export { WATCHER_STOPPED_LABEL, SHORTCUT_FAILED_LABEL, EVENTS_FAILED_LABEL, statusIndicator } from '@components/spotlight/status'
 export { nextIndex, hasCommandModifier } from '@components/spotlight/keyboard'
-
-/** 置顶条目删除拦截提示(置顶条目不允许删除)。前端预判与后端 ITEM_PINNED 兜底显示同一句 */
-const PINNED_DELETE_HINT = '置顶条目不能删除，先按 P 取消置顶'
-
-/**
- * 删除失败的错误是否为「条目已置顶」(存储层兜底返回 ITEM_PINNED)。
- * 抽成小纯函数:instanceof 判别不散落在 handler 里。
- */
-function isPinnedDeleteError(e: unknown): boolean {
-  return e instanceof InvokeError && e.code === InvokeErrorCode.ITEM_PINNED
-}
 
 /** 类型筛选 tag 配置
  *  filter 值:content_kind 直接用名称;子类型用 'subtype:link' / 'subtype:markdown' */
@@ -101,14 +88,16 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     }
   }, [hasMore, loadingMore, loadMore])
 
-  // 隐藏面板(Esc 的两个分支共用):失败必须接住并提示——按 Esc 没反应又没有提示,
-  // 比失败本身更让人困惑;口径与删除 / 置顶失败一致(console.error + 底栏提示)
-  const hidePanel = useCallback(() => {
-    hideWindow().catch((e: unknown) => {
-      console.error('[hide_window] 失败:', e)
-      showActionError(`隐藏窗口失败:${toErrorMessage(e)}`)
-    })
-  }, [showActionError])
+  const { hidePanel, handleCopyBack, handleDelete, handleTogglePin } = usePanelActions({
+    items,
+    searchText,
+    showActionError,
+    moveToFront,
+    deleteItem,
+    togglePin,
+    setSelectedId,
+    setSearchText,
+  })
 
   // 面板每次呼出 → 选中复位 + 退出搜索(呼出后直接回车,回填的必须是最新一条,不是上次的选中/旧搜索结果)。
   // 后端 show_main_window(快捷键 toggle / 托盘 show / 启动可见的唯一显示入口)在发起显示时
@@ -130,169 +119,21 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     () => setShownListenFailed(true),
   )
 
-  // 回填选中条目(按 id 找条目,取不到早退)
-  const handleCopyBack = useCallback(
-    async (id: number) => {
-      const item = items.find((it) => it.id === id)
-      if (!item) return
-      try {
-        await call<string>('copy_back', { id: item.id })
-      } catch (e) {
-        // UI 层给用户友好提示(§8「绝不静默吞错」),保留 console.error 供调试
-        console.error('[copy_back] 失败:', e)
-        showActionError(`回填失败:${toErrorMessage(e)}`)
-        return
-      }
-      // 回填成功后 → 前置该 item(移到最前)+ 隐藏窗口
-      moveToFront(item.id)
-      // 搜索模式下回填:清空搜索(回退全列表)
-      if (searchText) {
-        setSearchText('')
-      }
-      // 隐藏失败单独提示:此刻剪贴板已改写成功,报「回填失败」会误导用户再按一次
-      try {
-        await hideWindow()
-      } catch (e) {
-        console.error('[hide_window] 失败:', e)
-        showActionError(`已回填，但隐藏窗口失败:${toErrorMessage(e)}`)
-      }
-    },
-    [items, showActionError, moveToFront, searchText],
-  )
-
-  // 删除选中条目(按 id 找条目;删除成功后选中「删除前紧挨在它下面的那条」)
-  const handleDelete = useCallback(
-    async (id: number) => {
-      const index = items.findIndex((it) => it.id === id)
-      const item = items[index]
-      if (!item) return
-      // 置顶条目不允许删除:前端预判拦截,不发请求
-      if (item.pinned) {
-        showActionError(PINNED_DELETE_HINT)
-        return
-      }
-      // 邻居要在调 deleteItem 之前从列表里取好:优先它下面那条;它是最后一条 → 上面那条;
-      // 删空 → 无选中(下标 -1 取不到条目,自然落到 null)。删除失败(含置顶拦截)时选中不动。
-      const neighborId = items[index + 1]?.id ?? items[index - 1]?.id ?? null
-      try {
-        await deleteItem(item.id)
-        setSelectedId(neighborId)
-      } catch (e) {
-        console.error('[delete] 失败:', e)
-        // 后端兜底:存储层仍拦下置顶删除(ITEM_PINNED)→ 与预判同一句人话
-        if (isPinnedDeleteError(e)) {
-          showActionError(PINNED_DELETE_HINT)
-          return
-        }
-        showActionError(`删除失败:${toErrorMessage(e)}`)
-      }
-    },
-    [items, deleteItem, showActionError],
-  )
-
-  // 切换置顶选中条目(按 id 找条目)
-  const handleTogglePin = useCallback(
-    async (id: number) => {
-      const item = items.find((it) => it.id === id)
-      if (!item) return
-      try {
-        await togglePin(item.id)
-      } catch (e) {
-        console.error('[toggle_pin] 失败:', e)
-        showActionError(`置顶失败:${toErrorMessage(e)}`)
-      }
-    },
-    [items, togglePin, showActionError],
-  )
-
-  // 键盘交互
-  useEffect(() => {
-    // ↑↓ 移动选中(聚焦/非聚焦分支共用):nextIndex 算新下标 → 存对应条目的 id
-    const moveSelection = (direction: -1 | 1) => {
-      // loadMore 副作用移出 setState updater(updater 需纯函数,StrictMode 下会双调)
-      const next = nextIndex(selectedIndex, direction, items.length)
-      setSelectedId(items[next]?.id ?? null)
-      // 只在向下且接近已加载尾部(剩 3 条内)→ 预加载下一页,保证连续导航不断档
-      if (direction === 1 && hasMore && next >= items.length - 3) void loadMore()
-    }
-    const onKey = (e: KeyboardEvent) => {
-      const searchFocused = document.activeElement === searchInputRef.current
-      // 搜索框聚焦时:Esc 两段式;↓ / ↑ 失焦并移动选中;回车回填;其余交给输入框
-      if (searchFocused) {
-        if (e.key === 'Escape') {
-          e.preventDefault()
-          if (searchText) {
-            setSearchText('')
-            searchInputRef.current?.blur()
-          } else {
-            hidePanel()
-          }
-        }
-        // ↓ / ↑:先失焦(焦点交给列表,后续按键按非聚焦分支处理),再用同一套算法移动选中;列表空时不动
-        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          if (items.length === 0) return
-          e.preventDefault()
-          searchInputRef.current?.blur()
-          moveSelection(e.key === 'ArrowDown' ? 1 : -1)
-        }
-        // 回车:列表空 → 不动;有选中 → 回填选中;无选中 → 回填结果第 0 条并设为选中
-        else if (e.key === 'Enter') {
-          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+回车不回填(全局快捷键常占用)
-          if (items.length === 0) return
-          e.preventDefault()
-          const target = selectedItem ?? items[0]
-          if (!target) return
-          if (!selectedItem) setSelectedId(target.id)
-          void handleCopyBack(target.id)
-        }
-        // 其余按键照旧交给输入框(打字、Tab 等),不触发任何动作
-        return
-      }
-      // 非搜索框聚焦:列表导航 + / 聚焦搜索 + Esc 隐藏
-      switch (e.key) {
-        case '/':
-          e.preventDefault()
-          searchInputRef.current?.focus()
-          break
-        case 'Escape':
-          e.preventDefault()
-          hidePanel()
-          break
-        case 'ArrowUp':
-          if (items.length === 0) return
-          e.preventDefault()
-          moveSelection(-1)
-          break
-        case 'ArrowDown':
-          if (items.length === 0) return
-          e.preventDefault()
-          moveSelection(1)
-          break
-        case 'Enter':
-          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+回车不回填
-          if (items.length === 0) return
-          e.preventDefault()
-          if (selectedItem) void handleCopyBack(selectedItem.id)
-          break
-        case 'Backspace':
-        case 'Delete':
-          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+⌫ 不删(误触删条目最疼)
-          if (items.length === 0) return
-          e.preventDefault()
-          if (selectedItem) void handleDelete(selectedItem.id)
-          break
-        case 'p':
-        case 'P':
-          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+P 不置顶(⇧ 放行:大写 P 靠它)
-          if (items.length === 0) return
-          e.preventDefault()
-          if (selectedItem) void handleTogglePin(selectedItem.id)
-          break
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [items, searchText, items.length, selectedIndex, selectedItem, handleCopyBack, handleDelete, handleTogglePin, hidePanel, hasMore, loadMore])
+  usePanelKeyboard({
+    items,
+    selectedIndex,
+    selectedItem,
+    searchText,
+    hasMore,
+    searchInputRef,
+    setSelectedId,
+    setSearchText,
+    handleCopyBack,
+    handleDelete,
+    handleTogglePin,
+    hidePanel,
+    loadMore,
+  })
 
   return (
     <div
