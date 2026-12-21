@@ -13,11 +13,11 @@
  * @tauri-apps/api/event 的 mock 在本文件里自己写一份按事件名存的
  * (套件里那个单槽 mock 是给别的文件用的,不动套件)。
  */
-import { fakeBackend, renderLoadedPanel, resetFakeBackend } from '@/test/spotlightTestKit'
+import { callsOf, fakeBackend, renderLoadedPanel, resetFakeBackend } from '@/test/spotlightTestKit'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, screen } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 
-import { WATCHER_STOPPED_LABEL, statusIndicator } from '@components/SpotlightPanel'
+import { SHORTCUT_FAILED_LABEL, WATCHER_STOPPED_LABEL, statusIndicator } from '@components/SpotlightPanel'
 import { __resetWatcherStoppedForTest } from '@hooks/useWatcherStopped'
 
 // 按事件名存回调的 event mock(本文件私有;面板数据 hook 只注册 added,
@@ -36,8 +36,8 @@ vi.mock('@tauri-apps/api/event', () => ({
 }))
 
 // 保留 @core/api 的真实导出(InvokeError / InvokeErrorCode 等),只替换 call(照 selection 文件写法)
-vi.mock('@core/api', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@core/api')>()),
+vi.mock('@core/api/invoke', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@core/api/invoke')>()),
   call: async (cmd: string, args?: Record<string, unknown>) => fakeBackend.handle(cmd, args),
 }))
 
@@ -147,5 +147,102 @@ describe('SpotlightPanel 监听已停止显示(WP-4b 集成)', () => {
 
     await renderLoadedPanel()
     expect(screen.getByRole('status').textContent).toBe(WATCHER_STOPPED_LABEL)
+  })
+})
+
+// ============================================================
+// 纯函数 statusIndicator:快捷键没注册成功的呈现与优先级
+// ============================================================
+
+describe('statusIndicator 快捷键没注册成功(纯函数)', () => {
+  it('后端报告快捷键没注册成功 → shortcut 种类 + 提示文案常量(探活已就绪)', () => {
+    expect(statusIndicator('ready', false, 'failed')).toEqual({
+      kind: 'shortcut',
+      label: SHORTCUT_FAILED_LABEL,
+    })
+  })
+
+  it('监听已停止优先于快捷键没注册成功(两者同现时仍显示停止)', () => {
+    expect(statusIndicator('ready', true, 'failed')).toEqual({
+      kind: 'stopped',
+      label: WATCHER_STOPPED_LABEL,
+    })
+  })
+
+  it('快捷键正常或未知时不改变原有呈现(三种探活状态各验一次)', () => {
+    for (const shortcut of ['ok', 'unknown'] as const) {
+      expect(statusIndicator('ready', false, shortcut)).toEqual({ kind: 'ready', label: '后端就绪' })
+      expect(statusIndicator('checking', false, shortcut)).toEqual({ kind: 'checking', label: '连接中…' })
+      expect(statusIndicator('timeout', false, shortcut)).toEqual({ kind: 'timeout', label: '连接超时' })
+    }
+  })
+
+  it('快捷键提示文案常量值一字不差(界面与测试共用这一份文案)', () => {
+    expect(SHORTCUT_FAILED_LABEL).toBe('快捷键未生效，可能被其它应用占用；请到设置里更换')
+  })
+})
+
+// ============================================================
+// 集成:真实组件 + 假后端,面板后端就绪后读取快捷键注册状态并显示
+// ============================================================
+
+describe('SpotlightPanel 快捷键没注册成功显示(集成)', () => {
+  const FAILED = { registered: false, error: '被占用' }
+
+  it('后端报告快捷键没注册成功:顶栏出现提示文字(role=status 可定位)', async () => {
+    await renderLoadedPanel(3, { shortcutStatus: FAILED })
+
+    const statusEl = await screen.findByRole('status')
+    expect(statusEl.textContent).toBe(SHORTCUT_FAILED_LABEL)
+    expect(screen.getByText(SHORTCUT_FAILED_LABEL)).toBeInTheDocument()
+  })
+
+  it('点快捷键提示那一行:打开设置页的回调被调一次', async () => {
+    const onOpenSettings = vi.fn()
+    await renderLoadedPanel(3, { shortcutStatus: FAILED, onOpenSettings })
+
+    fireEvent.click(await screen.findByRole('status'))
+
+    expect(onOpenSettings).toHaveBeenCalledTimes(1)
+  })
+
+  it('快捷键已注册(默认):顶栏没有快捷键提示', async () => {
+    await renderLoadedPanel()
+
+    // 确认面板确实读过一次快捷键状态(已注册),再断言没有提示——防止「没调接口」造成假绿
+    await waitFor(() => expect(callsOf('get_shortcut_status')).toHaveLength(1))
+    expect(screen.queryByText(SHORTCUT_FAILED_LABEL)).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('读快捷键状态出错:顶栏没有快捷键提示,状态位照常显示探活结果', async () => {
+    // 静音并捕获生产代码的 console.warn:不污染测试输出,也顺手断言兜底路径真的走了
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    fakeBackend.state.nextShortcutStatusError = new Error('读取失败')
+    try {
+      await renderLoadedPanel()
+
+      await waitFor(() => expect(callsOf('get_shortcut_status')).toHaveLength(1))
+      expect(warnSpy).toHaveBeenCalledWith('[shortcut_status] 读取失败:', expect.any(Error))
+      expect(screen.queryByText(SHORTCUT_FAILED_LABEL)).toBeNull()
+      expect(screen.queryByRole('status')).toBeNull()
+      expect(screen.getByTitle('后端就绪')).toBeInTheDocument()
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('卸载再重挂(换好快捷键再回来):重新读状态,提示消失', async () => {
+    const view = await renderLoadedPanel(3, { shortcutStatus: FAILED })
+    expect((await screen.findByRole('status')).textContent).toBe(SHORTCUT_FAILED_LABEL)
+
+    view.unmount()
+    // 「到设置里换好快捷键再回来」:假后端改成已注册;重挂的面板会重新读一次
+    fakeBackend.state.shortcutStatus = { registered: true, error: null }
+    await renderLoadedPanel()
+
+    await waitFor(() => expect(callsOf('get_shortcut_status')).toHaveLength(2))
+    expect(screen.queryByText(SHORTCUT_FAILED_LABEL)).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
   })
 })

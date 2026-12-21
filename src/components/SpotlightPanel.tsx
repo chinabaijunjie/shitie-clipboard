@@ -18,7 +18,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import { Settings, Search, Type, FileText, Image as ImageIcon, Layers, Link2, FileCode } from 'lucide-react'
 
-import { call, InvokeError, InvokeErrorCode } from '@core/api'
+import { call, fetchShortcutStatus, InvokeError, InvokeErrorCode } from '@core/api'
 import { TAURI_EVENTS } from '@core/events'
 import { hideWindow } from '@core/window'
 import { APP_VERSION } from '@core/constants'
@@ -32,8 +32,8 @@ import { ItemPreviewPanel } from '@components/ItemPreviewPanel'
 /** 探活状态(M0 遗留):checking 探活中 / ready 就绪 / timeout 超时 */
 export type ProbeStatus = 'checking' | 'ready' | 'timeout'
 
-/** WP-4b:右上角状态位的呈现种类。stopped = 监听线程已停止(优先于一切探活状态) */
-export type StatusKind = 'ready' | 'checking' | 'timeout' | 'stopped'
+/** WP-4b:右上角状态位的呈现种类。stopped = 监听线程已停止(优先于一切探活状态);shortcut = 快捷键没注册成功(仅次于 stopped) */
+export type StatusKind = 'ready' | 'checking' | 'timeout' | 'stopped' | 'shortcut'
 
 /** 状态位的呈现(纯函数 statusIndicator 的返回):kind 决定长相,label 决定文案 */
 export interface StatusIndicator {
@@ -44,24 +44,40 @@ export interface StatusIndicator {
 /** WP-4b:监听已停止的提示文案(界面与测试共用这一份文案) */
 export const WATCHER_STOPPED_LABEL = '监听已停止，请重启应用'
 
+/** 快捷键没注册成功时的提示文案(界面与测试共用这一份文案) */
+export const SHORTCUT_FAILED_LABEL = '快捷键未生效，可能被其它应用占用；请到设置里更换'
+
 /**
  * 计算右上角状态位的呈现(纯函数,可单测)。
  *
  * - watcherStopped 为真 → stopped(监听已停止),优先于一切探活状态:
  *   应用还活着但复制不再进历史,这比探活结果更需要被看到
+ * - shortcut 为 'failed'(后端报告快捷键没注册成功)→ shortcut,优先于探活结果、仅次于监听已停止:
+ *   用户按快捷键面板不出来,这比「后端就绪」更需要被看到
  * - 否则按探活结果:ready「后端就绪」/ checking「连接中…」/ timeout「连接超时」(文案沿用现状)
  */
-export function statusIndicator(probe: ProbeStatus, watcherStopped: boolean): StatusIndicator {
+export function statusIndicator(
+  probe: ProbeStatus,
+  watcherStopped: boolean,
+  shortcut: 'ok' | 'failed' | 'unknown' = 'unknown',
+): StatusIndicator {
   if (watcherStopped) {
     return { kind: 'stopped', label: WATCHER_STOPPED_LABEL }
   }
+  if (shortcut === 'failed') return { kind: 'shortcut', label: SHORTCUT_FAILED_LABEL }
   if (probe === 'ready') return { kind: 'ready', label: '后端就绪' }
   if (probe === 'checking') return { kind: 'checking', label: '连接中…' }
   return { kind: 'timeout', label: '连接超时' }
 }
 
-/** 右上角状态位(纯展示):四种 kind 的长相各写一支,文案统一取 status.label。 */
-function StatusIndicatorView({ status }: { status: StatusIndicator }) {
+/** 右上角状态位(纯展示):五种 kind 的长相各写一支,文案统一取 status.label。 */
+function StatusIndicatorView({
+  status,
+  onOpenSettings,
+}: {
+  status: StatusIndicator
+  onOpenSettings: () => void
+}) {
   switch (status.kind) {
     case 'ready':
       return (
@@ -99,6 +115,28 @@ function StatusIndicatorView({ status }: { status: StatusIndicator }) {
             {status.label}
           </span>
         </>
+      )
+    case 'shortcut':
+      /* 快捷键没注册成功 —— 琥珀点(与列表图钉同一个金色)+ 一行同色文字;整块可点,直达设置页 */
+      return (
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="flex items-center gap-1.5"
+          title={status.label}
+        >
+          <span
+            className="h-[7px] w-[7px] rounded-full"
+            style={{ backgroundColor: '#e8c87a' }}
+          />
+          <span
+            className="whitespace-nowrap text-[10px]"
+            role="status"
+            style={{ color: '#e8c87a' }}
+          >
+            {status.label}
+          </span>
+        </button>
       )
   }
 }
@@ -165,6 +203,8 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
   // 选中的自然是同一条;null = 无选中行(呼出复位后的瞬态,或列表为空;非空列表会被下方回落 effect 自动补选第 0 条)。
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [probe, setProbe] = useState<ProbeStatus>('checking')
+  // 快捷键注册状态:unknown = 还没读到 / ok = 已注册 / failed = 没注册成功(多半被其它应用占用)
+  const [shortcutState, setShortcutState] = useState<'ok' | 'failed' | 'unknown'>('unknown')
   const [actionError, setActionError] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const listScrollRef = useRef<HTMLDivElement>(null)
@@ -176,8 +216,8 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
   const selectedItem = selectedIndex >= 0 ? (items[selectedIndex] ?? null) : null
   const fullText = useItemFullText(selectedItem)
 
-  // 右上角状态位(WP-4b):watcherStopped 优先于探活结果,详情见 statusIndicator
-  const status = statusIndicator(probe, watcherStopped)
+  // 右上角状态位(WP-4b):watcherStopped 优先于一切,快捷键没注册成功次之,详情见 statusIndicator
+  const status = statusIndicator(probe, watcherStopped, shortcutState)
 
   // 列表滚动触底(距底 < 200px)→ 加载下一页
   const handleListScroll = useCallback(() => {
@@ -230,6 +270,19 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
       window.clearTimeout(deadline)
     }
   }, [])
+
+  // 后端就绪后读一次快捷键注册状态(探活成功才读;读不到就当不知道,不打扰)
+  useEffect(() => {
+    if (probe !== 'ready') return
+    let cancelled = false
+    void fetchShortcutStatus()
+      .then((s) => { if (!cancelled) setShortcutState(s.registered ? 'ok' : 'failed') })
+      .catch((e: unknown) => {
+        // 读不到状态时不提示:这只是附加信息,不该盖住真正的探活结果。留一条控制台记录方便排查
+        console.warn('[shortcut_status] 读取失败:', e)
+      })
+    return () => { cancelled = true }
+  }, [probe])
 
   // 搜索:searchText 变化后 debounce 300ms 触发(避免每次按键都查询)
   useEffect(() => {
@@ -469,7 +522,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
           >
             <Settings className="h-3.5 w-3.5" aria-hidden />
           </button>
-          <StatusIndicatorView status={status} />
+          <StatusIndicatorView status={status} onOpenSettings={onOpenSettings} />
         </div>
       </div>
 

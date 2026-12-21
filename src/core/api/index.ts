@@ -7,3 +7,5 @@
  */
 export { call, InvokeError, InvokeErrorCode } from './invoke'
 export type { InvokeErrorCode as InvokeErrorCodeType } from './invoke'
+export { COMMANDS, fetchShortcutStatus } from './commands'
+export type { CommandName } from './commands'

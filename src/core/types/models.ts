@@ -119,3 +119,21 @@ export const StorageStatsSchema = z.object({
   storageBytes: z.number().int().nonnegative(),
   pinned: z.number().int().nonnegative(),
 })
+
+// ============================================================
+// 全局快捷键注册状态(面板右上角状态位)
+// ============================================================
+
+/** 全局快捷键的注册状态(镜像 Rust models.rs::ShortcutStatus) */
+export interface ShortcutStatus {
+  /** 当前设置里的快捷键是否注册成功 */
+  readonly registered: boolean
+  /** 注册失败的原因(成功为 null) */
+  readonly error: string | null
+}
+
+/** ShortcutStatus 的 Zod schema(校验后端 invoke 返回) */
+export const ShortcutStatusSchema = z.object({
+  registered: z.boolean(),
+  error: z.string().nullable(),
+})

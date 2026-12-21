@@ -45,13 +45,26 @@ const fakeBackend = vi.hoisted(() => {
     calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }>
     /** 测试塞进来的「下一次 delete_item 的拒绝错误」;null = 正常删除。用完即清空(hoisted 工厂里拿不到导入,错误对象由测试用真实 InvokeError 构造后塞入) */
     nextDeleteError: unknown
+    /** get_shortcut_status 的返回(默认「已注册」);用例可预置为未注册,驱动面板的快捷键提示 */
+    shortcutStatus: { registered: boolean; error: string | null }
+    /** 测试塞进来的「下一次 get_shortcut_status 的拒绝错误」;null = 正常返回。用完即清空(照 nextDeleteError 的做法) */
+    nextShortcutStatusError: unknown
     /** 捕获 listen 注册的 added 回调(用例可手动触发后端 emit);null = 未注册/已注销 */
     listenCallback: ((event: { payload: unknown }) => void) | null
     /** 捕获 listen 注册的 window://shown 回调(用例可手动触发「面板已显示」);null = 未注册/已注销 */
     shownCallback: ((event: { payload: unknown }) => void) | null
     /** 按命令名的放行闸门:call mock 在调 handle 前取出并 await(取到即删,一次性);空对象 = 没有闸门 */
     gates: Record<string, Promise<void>>
-  } = { items: [], calls: [], nextDeleteError: null, listenCallback: null, shownCallback: null, gates: {} }
+  } = {
+    items: [],
+    calls: [],
+    nextDeleteError: null,
+    shortcutStatus: { registered: true, error: null },
+    nextShortcutStatusError: null,
+    listenCallback: null,
+    shownCallback: null,
+    gates: {},
+  }
 
   /** list_items / search_items 共用的 kinds 口径,与后端 storage/items.rs::kind_where 同一个口径:
    *  不带前缀的值要求 contentKind 相等**且条目没有子类型**(链接 / Markdown 有自己的筛选条件,不算普通「文字」),
@@ -122,6 +135,15 @@ const fakeBackend = vi.hoisted(() => {
         const item = state.items.find((it) => it.id === args?.id)
         return item ? item.title : ''
       }
+      case 'get_shortcut_status': {
+        // 测试可指定下一次以某个错误拒绝(读不到状态时的兜底路径用);用完即清空,防泄漏到后续调用
+        if (state.nextShortcutStatusError !== null) {
+          const err = state.nextShortcutStatusError
+          state.nextShortcutStatusError = null
+          throw err
+        }
+        return state.shortcutStatus
+      }
       case 'hide_window':
         return null
       default:
@@ -189,9 +211,20 @@ export function getSearchInput(): HTMLInputElement {
   return screen.getByRole('textbox') as HTMLInputElement
 }
 
-/** 渲染面板并等到列表加载完成(底部「已加载全部 N 条」只在 !error && !loading && 有条目时出现) */
-export async function renderLoadedPanel(total = 3) {
-  const view = render(<SpotlightPanel onOpenSettings={() => {}} />)
+/** 渲染面板并等到列表加载完成(底部「已加载全部 N 条」只在 !error && !loading && 有条目时出现)。
+ *  可选参数(不传 = 旧行为):onOpenSettings 换成用例自己的(如 vi.fn() 断言被调);
+ *  shortcutStatus 预设假后端的快捷键注册状态(不传 = 默认已注册)。 */
+export async function renderLoadedPanel(
+  total = 3,
+  options: {
+    onOpenSettings?: () => void
+    shortcutStatus?: { registered: boolean; error: string | null }
+  } = {},
+) {
+  if (options.shortcutStatus) {
+    fakeBackend.state.shortcutStatus = options.shortcutStatus
+  }
+  const view = render(<SpotlightPanel onOpenSettings={options.onOpenSettings ?? (() => {})} />)
   await screen.findByText(`已加载全部 ${total} 条`)
   return view
 }
@@ -222,12 +255,15 @@ export function pinnedPlusTwo(): ClipboardItem[] {
 
 /**
  * 重置假后端状态(各测试文件 beforeEach 统一调):条目回默认三文本夹具,
- * 清空调用日志与「下一次 delete_item 的拒绝错误」「listen 捕获回调」「命令闸门」状态。
+ * 清空调用日志、「下一次 delete_item / get_shortcut_status 的拒绝错误」、
+ * 快捷键注册状态(回「已注册」)、「listen 捕获回调」「命令闸门」状态。
  */
 export function resetFakeBackend(): void {
   fakeBackend.state.items = threeTextItems()
   fakeBackend.state.calls = []
   fakeBackend.state.nextDeleteError = null
+  fakeBackend.state.shortcutStatus = { registered: true, error: null }
+  fakeBackend.state.nextShortcutStatusError = null
   fakeBackend.state.listenCallback = null
   fakeBackend.state.shownCallback = null
   fakeBackend.state.gates = {}

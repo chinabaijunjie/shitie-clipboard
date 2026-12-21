@@ -50,8 +50,8 @@ vi.mock('@tauri-apps/api/event', () => ({
 
 // 保留 @core/api 的真实导出(InvokeError / InvokeErrorCode 等),只替换 call——
 // 否则组件里的 InvokeError 是 undefined,instanceof 判别走不通(兜底路径用例需要真类)
-vi.mock('@core/api', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@core/api')>()),
+vi.mock('@core/api/invoke', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@core/api/invoke')>()),
   call: async (cmd: string, args?: Record<string, unknown>) => {
     // 命令闸门:用例先把未决 Promise 挂到 gates[cmd],该命令在放行前一直悬着(取到即删,一次性)
     const gate = fakeBackend.state.gates[cmd]
