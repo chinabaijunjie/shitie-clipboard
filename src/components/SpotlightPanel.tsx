@@ -17,7 +17,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Settings, Search, Type, FileText, Image as ImageIcon, Layers, Link2, FileCode } from 'lucide-react'
 
-import { call, fetchShortcutStatus, InvokeError, InvokeErrorCode } from '@core/api'
+import { call, InvokeError, InvokeErrorCode } from '@core/api'
 import { TAURI_EVENTS } from '@core/events'
 import { hideWindow } from '@core/window'
 import { APP_VERSION } from '@core/constants'
@@ -29,157 +29,22 @@ import { useWatcherListenFailed, useWatcherStopped } from '@hooks/useWatcherStop
 import { useItemFullText } from '@hooks/useItemFullText'
 import { ClipboardList } from '@components/ClipboardList'
 import { ItemPreviewPanel } from '@components/ItemPreviewPanel'
+import { statusIndicator } from '@components/spotlight/status'
+import { StatusIndicatorView } from '@components/spotlight/StatusIndicatorView'
+import { nextIndex, hasCommandModifier } from '@components/spotlight/keyboard'
+import { useProbeStatus } from '@components/spotlight/useProbeStatus'
+import { useShortcutStatus } from '@components/spotlight/useShortcutStatus'
+import { useActionError } from '@components/spotlight/useActionError'
+import { usePanelSelection } from '@components/spotlight/usePanelSelection'
+import { usePanelSearch } from '@components/spotlight/usePanelSearch'
 
-/** 探活状态:checking 探活中 / ready 就绪 / timeout 超时 */
-export type ProbeStatus = 'checking' | 'ready' | 'timeout'
-
-/** 右上角状态位的呈现种类。stopped = 监听线程已停止(优先于一切探活状态);events = 事件监听注册失败(仅次于 stopped);shortcut = 快捷键没注册成功(排在 stopped、events 之后) */
-export type StatusKind = 'ready' | 'checking' | 'timeout' | 'stopped' | 'shortcut' | 'events'
-
-/** 状态位的呈现(纯函数 statusIndicator 的返回):kind 决定长相,label 决定文案 */
-export interface StatusIndicator {
-  readonly kind: StatusKind
-  readonly label: string
-}
-
-/** 监听已停止的提示文案(界面与测试共用这一份文案) */
-export const WATCHER_STOPPED_LABEL = '监听已停止，请重启应用'
-
-/** 快捷键没注册成功时的提示文案(界面与测试共用这一份文案) */
-export const SHORTCUT_FAILED_LABEL = '快捷键未生效，可能被其它应用占用；请到设置里更换'
-
-/** 事件监听注册失败(自动重试后仍失败)时的提示文案(界面与测试共用这一份文案) */
-export const EVENTS_FAILED_LABEL = '事件监听失败，请重启应用'
-
-/**
- * 计算右上角状态位的呈现(纯函数,可单测)。
- *
- * - watcherStopped 为真 → stopped(监听已停止),优先于一切探活状态:
- *   应用还活着但复制不再进历史,这比探活结果更需要被看到
- * - eventsBroken 为真 → events:新复制的内容不会实时出现,用户必须知道
- * - shortcut 为 'failed'(后端报告快捷键没注册成功)→ shortcut,优先于探活结果、仅次于监听已停止与事件监听失败:
- *   用户按快捷键面板不出来,这比「后端就绪」更需要被看到
- * - 否则按探活结果:ready「后端就绪」/ checking「连接中…」/ timeout「连接超时」(文案沿用现状)
- */
-export function statusIndicator(
-  probe: ProbeStatus,
-  watcherStopped: boolean,
-  shortcut: 'ok' | 'failed' | 'unknown' = 'unknown',
-  eventsBroken = false,
-): StatusIndicator {
-  if (watcherStopped) {
-    return { kind: 'stopped', label: WATCHER_STOPPED_LABEL }
-  }
-  if (eventsBroken) return { kind: 'events', label: EVENTS_FAILED_LABEL }
-  if (shortcut === 'failed') return { kind: 'shortcut', label: SHORTCUT_FAILED_LABEL }
-  if (probe === 'ready') return { kind: 'ready', label: '后端就绪' }
-  if (probe === 'checking') return { kind: 'checking', label: '连接中…' }
-  return { kind: 'timeout', label: '连接超时' }
-}
-
-/** 右上角状态位(纯展示):六种 kind 的长相各写一支,文案统一取 status.label。 */
-function StatusIndicatorView({
-  status,
-  onOpenSettings,
-}: {
-  status: StatusIndicator
-  onOpenSettings: () => void
-}) {
-  switch (status.kind) {
-    case 'ready':
-      return (
-        <span
-          className="h-[7px] w-[7px] rounded-full"
-          style={{
-            backgroundColor: 'hsl(var(--status-ready))',
-            boxShadow: '0 0 6px hsl(var(--status-ready) / 0.6)',
-          }}
-          title={status.label}
-        />
-      )
-    case 'checking':
-      return <span className="text-[10px] text-text-tertiary">{status.label}</span>
-    case 'timeout':
-      return (
-        <span
-          className="h-[7px] w-[7px] rounded-full bg-destructive"
-          title={status.label}
-        />
-      )
-    case 'stopped':
-      /* 监听已停止 —— 红点(与连接超时同款)+ 一行红字提示 */
-      return (
-        <>
-          <span
-            className="h-[7px] w-[7px] rounded-full bg-destructive"
-            title={status.label}
-          />
-          <span
-            className="text-[10px] text-destructive"
-            role="status"
-            title={status.label}
-          >
-            {status.label}
-          </span>
-        </>
-      )
-    case 'shortcut':
-      /* 快捷键没注册成功 —— 琥珀点(与列表图钉同一个金色)+ 一行同色文字;整块可点,直达设置页 */
-      return (
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          className="flex items-center gap-1.5"
-          title={status.label}
-        >
-          <span
-            className="h-[7px] w-[7px] rounded-full"
-            style={{ backgroundColor: 'var(--badge-gold)' }}
-          />
-          <span
-            className="whitespace-nowrap text-[10px]"
-            role="status"
-            style={{ color: 'var(--badge-gold)' }}
-          >
-            {status.label}
-          </span>
-        </button>
-      )
-    case 'events':
-      /* 事件监听注册失败 —— 琥珀点 + 一行同色文字(与快捷键提示同一个金色);
-         与快捷键提示的区别:这块只是提示不是按钮,不可点(重启应用才能恢复,设置页解决不了) */
-      return (
-        <>
-          <span
-            className="h-[7px] w-[7px] rounded-full"
-            style={{ backgroundColor: 'var(--badge-gold)' }}
-            title={status.label}
-          />
-          <span
-            className="whitespace-nowrap text-[10px]"
-            role="status"
-            style={{ color: 'var(--badge-gold)' }}
-            title={status.label}
-          >
-            {status.label}
-          </span>
-        </>
-      )
-  }
-}
-
-/** 探活超时(ms) */
-const PROBE_TIMEOUT_MS = 5000
-
-/** 探活失败后的重试间隔:超时前快速重试,超时后放慢(界面已显示「连接超时」,不必高频轰炸) */
-const PROBE_RETRY_FAST_MS = 100
-const PROBE_RETRY_SLOW_MS = 1000
+// 状态位与键盘的纯逻辑实现在 spotlight/ 下,这里保留原有导出,调用方与测试的 import 路径不变
+export type { ProbeStatus, StatusKind, StatusIndicator } from '@components/spotlight/status'
+export { WATCHER_STOPPED_LABEL, SHORTCUT_FAILED_LABEL, EVENTS_FAILED_LABEL, statusIndicator } from '@components/spotlight/status'
+export { nextIndex, hasCommandModifier } from '@components/spotlight/keyboard'
 
 /** 置顶条目删除拦截提示(置顶条目不允许删除)。前端预判与后端 ITEM_PINNED 兜底显示同一句 */
 const PINNED_DELETE_HINT = '置顶条目不能删除，先按 P 取消置顶'
-
-/** 操作错误提示的自动清除时间(ms) */
-const ACTION_ERROR_MS = 3000
 
 /**
  * 删除失败的错误是否为「条目已置顶」(存储层兜底返回 ITEM_PINNED)。
@@ -200,28 +65,6 @@ const TYPE_TAGS = [
   { filter: 'subtype:markdown', label: 'Markdown', icon: FileCode },
 ] as const
 
-/**
- * 计算键盘导航后的新索引(纯函数,可单测)。
- *
- * - 方向 -1 = 上,方向 +1 = 下
- * - 循环:到顶按上 → 跳到底;到底按下 → 跳到顶
- * - 空列表 → 始终 -1
- */
-export function nextIndex(current: number, direction: -1 | 1, length: number): number {
-  if (length === 0) return -1
-  // (current + direction) 模 length,处理负数(上到顶循环到底)
-  return ((current + direction) % length + length) % length
-}
-
-/** 按键是否带着 ⌘ / ⌃ / ⌥(⇧ 不算:大写 P 靠它)。带这些修饰键时,删除 / 回填 / 置顶不响应 */
-export function hasCommandModifier(mods: {
-  metaKey: boolean
-  ctrlKey: boolean
-  altKey: boolean
-}): boolean {
-  return mods.metaKey || mods.ctrlKey || mods.altKey
-}
-
 interface SpotlightPanelProps {
   onOpenSettings: () => void
 }
@@ -232,23 +75,16 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
   const watcherStopped = useWatcherStopped()
   // 这条通道自己的订阅重试耗尽仍失败:stopped 警告送不到,必须提示用户重启应用
   const watcherListenFailed = useWatcherListenFailed()
-  // 选中状态只存「条目 id」:列表重排(置顶/回填前置/新条目插入/删除)时,
-  // 选中的自然是同一条;null = 无选中行(呼出复位后的瞬态,或列表为空;非空列表会被下方回落 effect 自动补选第 0 条)。
-  const [selectedId, setSelectedId] = useState<number | null>(null)
-  const [probe, setProbe] = useState<ProbeStatus>('checking')
-  // 快捷键注册状态:unknown = 还没读到 / ok = 已注册 / failed = 没注册成功(多半被其它应用占用)
-  const [shortcutState, setShortcutState] = useState<'ok' | 'failed' | 'unknown'>('unknown')
-  const [actionError, setActionError] = useState<string | null>(null)
+  const { setSelectedId, selectedIndex, selectedItem } = usePanelSelection(items)
+  const probe = useProbeStatus()
+  const shortcutState = useShortcutStatus(probe)
+  const { actionError, showActionError } = useActionError()
   // 「面板已显示」的订阅重试耗尽后仍失败
   const [shownListenFailed, setShownListenFailed] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const listScrollRef = useRef<HTMLDivElement>(null)
-  const [searchText, setSearchText] = useState('')
+  const { searchText, setSearchText } = usePanelSearch(search)
 
-  // 下标由 id 现算(每个渲染):选中 id 不在列表里 → -1(无选中行)。右侧预览、ClipboardList 都用它。
-  const selectedIndex = selectedId === null ? -1 : items.findIndex((it) => it.id === selectedId)
-  // 右侧预览区:当前选中条目 + 应展示文本(title 被截断的超长条目自动拉全文)
-  const selectedItem = selectedIndex >= 0 ? (items[selectedIndex] ?? null) : null
   const fullText = useItemFullText(selectedItem)
 
   // 三条事件通道(shown / added / watcher-stopped)任一订阅重试耗尽
@@ -265,22 +101,6 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     }
   }, [hasMore, loadingMore, loadMore])
 
-  const actionErrorTimerRef = useRef<number | null>(null)
-  /** 设置操作错误(回填/删除/置顶失败时),ACTION_ERROR_MS 后自动清除。新提示顶替旧提示并重新计时——
-   *  必须先清旧定时器,否则旧提示的定时器会把新提示提前清掉。 */
-  const showActionError = useCallback((msg: string) => {
-    setActionError(msg)
-    if (actionErrorTimerRef.current !== null) window.clearTimeout(actionErrorTimerRef.current)
-    actionErrorTimerRef.current = window.setTimeout(() => {
-      actionErrorTimerRef.current = null
-      setActionError(null)
-    }, ACTION_ERROR_MS)
-  }, [])
-  // 卸载时清定时器,避免卸载后还 setState
-  useEffect(() => () => {
-    if (actionErrorTimerRef.current !== null) window.clearTimeout(actionErrorTimerRef.current)
-  }, [])
-
   // 隐藏面板(Esc 的两个分支共用):失败必须接住并提示——按 Esc 没反应又没有提示,
   // 比失败本身更让人困惑;口径与删除 / 置顶失败一致(console.error + 底栏提示)
   const hidePanel = useCallback(() => {
@@ -289,75 +109,6 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
       showActionError(`隐藏窗口失败:${toErrorMessage(e)}`)
     })
   }, [showActionError])
-
-  // 探活:列表加载成功即代表后端就绪
-  useEffect(() => {
-    let cancelled = false
-    let warned = false
-    const startedAt = Date.now()
-    const deadline = window.setTimeout(() => {
-      if (!cancelled) setProbe('timeout')
-    }, PROBE_TIMEOUT_MS)
-
-    const probeOnce = async () => {
-      if (cancelled) return
-      try {
-        await call<string>('ping')
-        if (!cancelled) {
-          window.clearTimeout(deadline)
-          setProbe('ready')
-        }
-      } catch (e) {
-        if (cancelled) return
-        // 首次失败留一条痕:失败会持续到后端起来,每次都记只会刷屏
-        if (!warned) {
-          warned = true
-          console.warn('[probe] 探活失败,重试中:', e)
-        }
-        // 间隔按「开始时间 + 已过时长」算,不读探活 state:state 只服务 UI 呈现,读它会让节奏跟着渲染时序走
-        const elapsed = Date.now() - startedAt
-        const delay = elapsed >= PROBE_TIMEOUT_MS ? PROBE_RETRY_SLOW_MS : PROBE_RETRY_FAST_MS
-        window.setTimeout(probeOnce, delay)
-      }
-    }
-    void probeOnce()
-
-    return () => {
-      cancelled = true
-      window.clearTimeout(deadline)
-    }
-  }, [])
-
-  // 后端就绪后读一次快捷键注册状态(探活成功才读;读不到就当不知道,不打扰)
-  useEffect(() => {
-    if (probe !== 'ready') return
-    let cancelled = false
-    void fetchShortcutStatus()
-      .then((s) => { if (!cancelled) setShortcutState(s.registered ? 'ok' : 'failed') })
-      .catch((e: unknown) => {
-        // 读不到状态时不提示:这只是附加信息,不该盖住真正的探活结果。留一条控制台记录方便排查
-        console.warn('[shortcut_status] 读取失败:', e)
-      })
-    return () => { cancelled = true }
-  }, [probe])
-
-  // 搜索:searchText 变化后 debounce 300ms 触发(避免每次按键都查询)
-  useEffect(() => {
-    const handle = window.setTimeout(() => {
-      void search(searchText)
-    }, 300)
-    return () => window.clearTimeout(handle)
-  }, [searchText, search])
-
-  // 列表被整体换掉之后(搜索/筛选/清除搜索/重新加载/首次加载)的选中回落:
-  // 列表非空 且 当前没有选中行(selectedId 为 null,或选中的 id 不在新列表)→ 选中第 0 条;
-  // 选中的 id 还在新列表 → 不动;列表为空 → 选中状态原样留着(此刻没有选中行,等列表回来再按本规则判)。
-  // 删除不走这里:删除的选中跟随由 handleDelete 在删除前取好的邻居负责。
-  useEffect(() => {
-    if (selectedIndex >= 0) return
-    if (items.length === 0) return
-    setSelectedId(items[0].id)
-  }, [items, selectedIndex])
 
   // 面板每次呼出 → 选中复位 + 退出搜索(呼出后直接回车,回填的必须是最新一条,不是上次的选中/旧搜索结果)。
   // 后端 show_main_window(快捷键 toggle / 托盘 show / 启动可见的唯一显示入口)在发起显示时
