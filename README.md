@@ -35,6 +35,15 @@
 ### 🗄️ 存储管理
 按类型统计存储占用，一键清除历史。支持设置保留天数、容量上限、条数上限，自动清理过期内容。
 
+### 📌 置顶
+按 `P`（或点列表里的图钉）置顶 / 取消置顶，置顶的条目排在最前、不参与自动清理，也不会被误删——置顶的条目不能删除，先取消置顶才能删。没置顶的条目，图钉在鼠标悬停或选中时才显示。
+
+### 👁 右侧预览面板
+选中一条，完整内容显示在右侧预览区（文字、图片、文件详情）；超长条目自动加载全文预览。
+
+### 🀄 拼音直搜
+在搜索框里直接输入拼音就能搜到中文条目，不依赖系统输入法。
+
 ### 🔒 敏感信息过滤
 自动识别并跳过部分已知格式的云服务密钥（AWS / GitHub / GitLab / Slack / Stripe / Google）和 PEM 格式私钥（可在设置中开关）。
 
@@ -43,7 +52,13 @@
 > **请不要用拾贴存储密码或任何高敏感信息。** 密码请使用 [1Password](https://1password.com/)、[Bitwarden](https://bitwarden.com/) 等专业密码管理器。
 
 ### 🎨 精致外观
-三套主题（深色 / 浅色 / 折中），毛玻璃质感界面，窗口透明度可调。精心设计的图标和交互动效。
+三套主题（深色 / 浅色 / 折中），半透明界面（透出桌面、不做模糊），窗口透明度可调。精心设计的图标和交互动效。
+
+### ♾️ 列表无限滚动
+列表滚到底自动加载下一页，不用一次加载全部；条数上限多了 1000 条这一档可选。
+
+### 🔔 出问题看得见
+快捷键被别的应用占用、后台事件监听失败、剪贴板监听意外停止——右上角都有提示。快捷键那条可以点，直达设置页更换快捷键；事件监听失败前会自动重试两次（1 秒、3 秒后各一次）；监听停止或事件监听失败需要重启应用才能恢复。
 
 ### 🚀 无感常驻
 系统托盘常驻 + 开机自启，不占桌面空间，不抢注意力。需要时一秒呼出，用完自动隐藏。
@@ -97,8 +112,12 @@ sudo spctl --master-disable
 | 呼出 / 隐藏窗口 | `Ctrl/Cmd + Shift + V`（可自定义） |
 | 上下浏览 | `↑` `↓` |
 | 回填到剪贴板 | `Enter` 或 `双击` |
-| 删除某条记录 | `Backspace` |
-| 搜索 | `/` 聚焦搜索框，或直接输入 |
+| 删除某条记录 | `Backspace` 或 `Delete`（置顶的条目不能删） |
+| 置顶 / 取消置顶 | `P`，也可以直接点列表里的图钉 |
+| 搜索 | `/` 聚焦搜索框后输入（支持拼音） |
+| 退出搜索 | 搜索框里按 `Esc`：先清空搜索词并退出搜索；不在搜索时按 `Esc` 隐藏面板 |
+
+带 `⌘` / `⌃` / `⌥` 时，删除、回填、置顶都不响应（留给全局快捷键）。
 
 ### 快速上手
 
@@ -115,16 +134,24 @@ sudo spctl --master-disable
 - **外观**——深色 / 浅色 / 折中三套主题
 - **窗口透明度**——15% ~ 100% 可调
 - **开机自启**——开关系统启动时自动运行
-- **存储管理**——设置保留天数、容量上限、条数上限
+- **存储管理**——设置保留天数、容量上限、条数上限（调小上限会立即清理一次）
 - **敏感过滤**——开关 API Key / Token 自动过滤
 
 ## 📸 预览
 
-<!-- 在这里添加截图 -->
-<!-- ![主界面](screenshots/main.png) -->
-<!-- ![设置面板](screenshots/settings.png) -->
+<img width="2596" height="2090" alt="图片1" src="https://github.com/user-attachments/assets/4e9544e4-2daa-4625-aa2b-a0dd2190d97d" />
 
-*截图待补充*
+<img width="1416" height="1382" alt="图片2" src="https://github.com/user-attachments/assets/5f60ba20-ff7d-4032-9957-741e50dfbca2" />
+
+<img width="1568" height="1532" alt="图片3" src="https://github.com/user-attachments/assets/80d7d89b-7a65-4c28-935a-7c96a6e9c51b" />
+
+<img width="1542" height="1442" alt="图片4" src="https://github.com/user-attachments/assets/30c152c7-9749-4457-98cb-31cf16210115" />
+
+<img width="1620" height="1474" alt="图片5" src="https://github.com/user-attachments/assets/c2a69e58-a215-419c-91be-9e23d5d205db" />
+
+<img width="1490" height="1432" alt="图片6" src="https://github.com/user-attachments/assets/95e2cca0-706b-440f-abd3-6323e34f92d2" />
+
+<img width="1456" height="1492" alt="图片7" src="https://github.com/user-attachments/assets/a8a9a4b8-8270-4afe-924c-4ecd76f5bf2c" />
 
 ## 💻 支持平台
 
@@ -143,10 +170,9 @@ sudo spctl --master-disable
 
 - **桌面框架**：Tauri 2（Rust）
 - **前端**：React 18 + TypeScript + Vite
-- **UI**：Tailwind CSS + shadcn/ui + lucide-react
+- **UI**：Tailwind CSS + lucide-react
 - **剪贴板**：clipboard-rs（跨平台多格式读写 + 监听）
 - **存储**：rusqlite + SQLite FTS5（全文搜索）
-- **状态管理**：zustand
 
 **内存占用**：运行时约 150~200MB，主要来自系统 WebView 引擎（WebKit）和 JavaScript 运行时，应用本体仅 5MB 左右。这是基于 Web 技术栈的跨平台桌面应用的固有开销（同等功能的 Electron 应用通常 300MB+）。
 
@@ -157,20 +183,4 @@ sudo spctl --master-disable
 ## 📝 License
 
 MIT
-
-## 应用图片
-
-<img width="2596" height="2090" alt="图片1" src="https://github.com/user-attachments/assets/4e9544e4-2daa-4625-aa2b-a0dd2190d97d" />
-
-<img width="1416" height="1382" alt="图片2" src="https://github.com/user-attachments/assets/5f60ba20-ff7d-4032-9957-741e50dfbca2" />
-
-<img width="1568" height="1532" alt="图片3" src="https://github.com/user-attachments/assets/80d7d89b-7a65-4c28-935a-7c96a6e9c51b" />
-
-<img width="1542" height="1442" alt="图片4" src="https://github.com/user-attachments/assets/30c152c7-9749-4457-98cb-31cf16210115" />
-
-<img width="1620" height="1474" alt="图片5" src="https://github.com/user-attachments/assets/c2a69e58-a215-419c-91be-9e23d5d205db" />
-
-<img width="1490" height="1432" alt="图片6" src="https://github.com/user-attachments/assets/95e2cca0-706b-440f-abd3-6323e34f92d2" />
-
-<img width="1456" height="1492" alt="图片7" src="https://github.com/user-attachments/assets/a8a9a4b8-8270-4afe-924c-4ecd76f5bf2c" />
 
