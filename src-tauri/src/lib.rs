@@ -10,7 +10,7 @@
 //! 模块化(§1.21):
 //! - clipboard:监听剪贴板变化 → handler 读内容 → 写 DB → emit 前端
 //! - storage:纯数据访问(items/formats CRUD),不感知剪贴板
-//! - commands:invoke 入口(阶段 C 加 list_items/copy_back 等)
+//! - commands:invoke 入口(list_items/copy_back 等)
 //! - models:纯数据类型
 //! - error:错误契约
 
@@ -182,7 +182,7 @@ pub fn run() {
             app.handle().plugin(tauri_plugin_store::Builder::default().build())?;
 
             // macOS:tauri-nspanel plugin 注册(⚠️ 时序红线:必须在 setup_panel/to_panel 之前)。
-            // 注册全局面板表 WebviewPanelManager,晚于 to_panel 会 panic。调研见 fullscreen-research.md。
+            // 注册全局面板表 WebviewPanelManager,晚于 to_panel 会 panic。
             #[cfg(target_os = "macos")]
             macos_panel::register_plugin(app.handle());
 
@@ -295,7 +295,7 @@ pub fn run() {
 
             // 启动剪贴板监听(后台线程,独立 DB 连接)
             // ⚠️ 不在这里 emit 任何事件:setup 早于 WebView JS,emit 即发即弃无缓冲
-            //    (constraints.md「Tauri v2 setup 时序坑」)。
+            //    (Tauri v2 setup 时序坑)。
             //    事件在 watcher 回调里发(那时 WebView 已就绪,且由用户复制触发,时序天然正确)。
             let self_write_flag = Arc::new(AtomicBool::new(false));
             let watcher = clipboard::ClipboardWatcherHandle::start(
@@ -317,7 +317,7 @@ pub fn run() {
 
             // macOS:主窗口转 NSPanel 子类(全屏悬浮支持)
             // 把 tao 默认的 NSWindow 通过 isa-swizzle 转成 NSPanel,获得 nonactivatingPanel 能力。
-            // 必须在窗口创建后、show 之前。调研见 fullscreen-research.md。
+            // 必须在窗口创建后、show 之前。
             #[cfg(target_os = "macos")]
             macos_panel::setup_panel(app.handle());
 

@@ -6,13 +6,13 @@
 //! - 前端 `invoke.ts` 把 reject 包成 `InvokeError(code, message)` 异常
 //! - 错误码两端镜像:Rust `codes` 模块 ↔ 前端 `InvokeErrorCode`
 //!
-//! ⚠️ 错误码新增/删除必须两端同步(constraints.md「前后端错误码镜像契约」)。
+//! ⚠️ 错误码新增/删除必须两端同步(前端 `src/core/api/invoke.ts` 的 InvokeErrorCode)。
 //!
 //! 错误转换策略:不提供 blanket `From<E: Error>`(会把所有错误吞成 INTERNAL_ERROR,
 //! 丢失错误码分类权)。调用方用 `.map_err(|e| AppError::internal(e.to_string()))`
 //! 显式归类,保留错误码分类的控制权。
 //!
-//! 仅建骨架 + 通用错误码,按剪贴板业务追加(如 CLIPBOARD_READ_FAILED)。
+//! 通用错误码 + 按剪贴板业务追加的错误码(如 CLIPBOARD_READ_FAILED),都在下面的 `codes` 模块。
 
 use serde::Serialize;
 

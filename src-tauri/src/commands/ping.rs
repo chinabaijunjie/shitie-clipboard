@@ -1,6 +1,6 @@
 //! ping command — 前端启动守卫探活用
 //!
-//! 设计要点(constraints.md「Tauri v2 setup 时序坑」):
+//! 设计要点(Tauri v2 setup 时序坑):
 //! - setup 里**不 emit** 任何事件(setup 早于 WebView JS,emit 即发即弃无缓冲)
 //! - 前端用 invoke 调 `ping` 探活:能调通 = `__TAURI_INTERNALS__` 已注入 + AppState 已注册
 //! - 「后端是否就绪」这个问题,invoke 调用本身就是答案

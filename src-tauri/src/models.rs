@@ -6,10 +6,6 @@
 //! 数据库 schema 见 storage/mod.rs。本类型是「列表展示用」的精简视图,
 //! 不直接映射整张表(formats 走独立的 storage 层读写)。
 
-// 存储层先建,watcher / command 接线前公开 API 暂未使用。
-// 阶段 B/C 接线后移除此 allow。
-#![allow(dead_code)]
-
 use crate::clipboard::types::AbsPath;
 use serde::{Deserialize, Serialize};
 

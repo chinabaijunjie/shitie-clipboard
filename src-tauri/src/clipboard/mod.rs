@@ -3,7 +3,7 @@
 //! 职责(单一):起一个后台线程跑 clipboard-rs watcher,检测到变化时交给 handler 处理。
 //! 不关心读什么内容(那是 handler.rs),不关心怎么存(那是 storage)。
 //!
-//! 架构(spike 验证结论,m1-research.md 第四节):
+//! 架构:
 //! - 后台 std::thread 跑 ClipboardWatcherContext::start_watch(阻塞)
 //! - 500ms 轮询 changeCount(macOS 无原生通知,Maccy/clipboard-master 共识值)
 //! - 检测到变化 → handler.on_clipboard_change(后台线程内,读 NSPasteboard 不崩溃)
@@ -168,7 +168,7 @@ impl ClipboardWatcherHandle {
 /// 任一步失败都 log 后 return(线程退出,不 panic)。shutdown 通过 channel 发回主线程。
 ///
 /// ⚠️ 启动失败路径上的停止通知送不到前端:启动失败发生在 setup 阶段,WebView 还没
-/// 创建,emit 即发即弃无缓冲(constraints.md「Tauri v2 setup 时序坑」)。不过 start()
+/// 创建,emit 即发即弃无缓冲(Tauri v2 setup 时序坑)。不过 start()
 /// 随即返回 Err,lib.rs 的 setup 里 `.expect("剪贴板监听启动失败")` 会中止启动,
 /// 所以不存在「应用照常运行却没人监听」的状态。真正指望送达前端的,是最后一处
 /// 「意外停止」的通知——那时应用已运行,WebView 已就绪。

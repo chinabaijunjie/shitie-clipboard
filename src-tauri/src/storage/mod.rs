@@ -7,7 +7,7 @@
 //! 表结构照搬 Maccy/Ditto 的「items(元数据)+ formats(type+value,一对多)」设计,
 //! 每条 item 只写 text 一行,富文本/图片加行。
 //!
-//! ⚠️ PRAGMA 红线(constraints.md):foreign_keys=ON + WAL + busy_timeout=5000。
+//! ⚠️ PRAGMA 红线:foreign_keys=ON + WAL + busy_timeout=5000。
 
 pub mod cleanup;
 pub mod fts;
@@ -58,7 +58,7 @@ pub fn init_db_in_memory_v1() -> Result<Connection, AppError> {
     Ok(conn)
 }
 
-/// 应用必需 PRAGMA(constraints.md SQLite 红线)。
+/// 应用必需 PRAGMA(SQLite 红线)。
 ///
 /// - `foreign_keys=ON`:启用外键(否则 ON DELETE CASCADE 不生效)
 /// - `journal_mode=WAL`:并发读写不冲突(写入时读不被阻塞)
@@ -77,7 +77,7 @@ fn apply_pragmas(conn: &Connection) -> Result<(), AppError> {
 /// 建表(手写幂等 migration)。
 ///
 /// `CREATE TABLE IF NOT EXISTS` 保证可重复执行,无需版本号管理。
-/// 长期演进(ALTER TABLE)时改引 rusqlite_migration(m1-research.md 建议)。
+/// 长期演进(ALTER TABLE)时可改引 rusqlite_migration。
 fn create_schema(conn: &Connection) -> Result<(), AppError> {
     // 用 raw string 保留真实换行,避免反斜杠续行让 SQL 行注释(--)边界混乱。
     conn.execute_batch(

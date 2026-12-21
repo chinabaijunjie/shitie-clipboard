@@ -1,6 +1,6 @@
 //! UTI(Uniform Type Identifier)常量 + 白/黑名单策略
 //!
-//! 技术依据见 m2-research.md §三。策略照搬 Maccy(千万用户验证):
+//! 策略照搬 Maccy(千万用户验证):
 //! - **白名单**:只捕获这些 UTI(其余天然忽略)。text/rtf/html/png/tiff/file-url
 //! - **隐私黑名单**:检测到这些「标记型 UTI」→ 整条 item 不入库(密码/临时内容)
 //! - **噪音过滤**:dyn.* 动态 UTI 全过滤(每次内容可能不同,存了破坏去重)

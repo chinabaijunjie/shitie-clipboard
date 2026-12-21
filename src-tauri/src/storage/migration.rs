@@ -12,7 +12,7 @@
 //! - 5:拼音直搜 — 加 pinyin_full/pinyin_initials 列 + 按 title 回填存量行
 //! - 6:图片字节数 — 存量图片格式行的 size 由 0 回填为磁盘文件大小(不改表结构,只回填数据)
 //!
-//! 注:版本号跳过 1(0 → 2),与 m2-research 的 CURRENT_SCHEMA_VERSION=2 对齐,
+//! 注:版本号跳过 1(0 → 2),
 //! 为未来小幅变更留余地。
 
 use std::path::Path;

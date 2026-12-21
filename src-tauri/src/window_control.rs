@@ -129,7 +129,7 @@ fn notify_window_shown<R: Runtime>(app: &AppHandle<R>) {
 /// 面板本来已可见时(如托盘「显示剪贴板」)不发,只把面板提到前面,避免冲掉用户手工选中。
 ///
 /// ⚠️ macOS 绝不能用 `set_focus()`(底层 makeKeyAndOrderFront + activateIgnoringOtherApps:YES,
-/// 会激活 app → 切到 app 的 Space → 全屏应用被挤走)。调研见 fullscreen-research.md。
+/// 会激活 app → 切到 app 的 Space → 全屏应用被挤走)。
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     // 显示之前先读可见性:判断这次是「新的呼出」还是「已可见时再显示」
     let was_visible = app

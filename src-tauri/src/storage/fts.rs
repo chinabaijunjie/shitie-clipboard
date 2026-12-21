@@ -1,7 +1,5 @@
 //! FTS5 全文搜索 — schema 建表 + 触发器
 //!
-//! 技术依据见 m2-research.md §一(spike 已验证 8 测试全绿)。
-//!
 //! 关键设计:
 //! - FTS5 外部内容表指向 `clipboard_items`(content='clipboard_items', content_rowid='id')
 //! - `search_text` 列存 bigram 预处理后的全文(应用层切,CJK 2 字滑窗)

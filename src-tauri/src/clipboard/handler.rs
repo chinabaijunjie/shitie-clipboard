@@ -3,7 +3,7 @@
 //! 职责(单一):剪贴板变化时,把内容捕获成 ClipboardItem 存下来,并通知前端。
 //! 不关心监听线程生命周期(那是 clipboard/mod.rs 的事),不关心 UI 怎么展示。
 //!
-//! ⚠️ 线程安全(spike 验证结论,m1-research.md 第四节):
+//! ⚠️ 线程安全:
 //! - on_clipboard_change 在 watcher 后台线程调用
 //! - 读 NSPasteboard 不崩溃(spike 5 次实测)
 //! - DB 写入用本线程独立的 Connection(rusqlite WAL 模式下多连接并发安全)

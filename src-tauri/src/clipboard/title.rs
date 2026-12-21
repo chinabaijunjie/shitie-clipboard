@@ -1,6 +1,5 @@
 //! 标题生成 — 按 contentKind 从捕获格式生成列表预览标题
 //!
-//! 技术依据见 m2-research.md §三(标题生成策略表)。
 //! 参考 Maccy previewableText 优先级:file-url → text → rtf.string → html.string。
 //!
 //! 范围:text / rich(从 RTF/HTML 提取纯文本)/ file(取文件名)/ image(图片 W×H)。
