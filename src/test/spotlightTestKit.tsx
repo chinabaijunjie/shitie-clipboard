@@ -53,13 +53,14 @@ const fakeBackend = vi.hoisted(() => {
     gates: Record<string, Promise<void>>
   } = { items: [], calls: [], nextDeleteError: null, listenCallback: null, shownCallback: null, gates: {} }
 
-  /** list_items 的 kinds 口径:不带前缀的值比 contentKind,subtype: 前缀的值比 contentSubtype(各条件任一命中即算匹配)。
-   *  ⚠️ 与后端 kind_where 有一处差异:后端的普通值还要求「条目无子类型」,这里没做——现有夹具的条目都没有子类型,用例不受影响。 */
+  /** list_items / search_items 共用的 kinds 口径,与后端 storage/items.rs::kind_where 同一个口径:
+   *  不带前缀的值要求 contentKind 相等**且条目没有子类型**(链接 / Markdown 有自己的筛选条件,不算普通「文字」),
+   *  subtype: 前缀的值比 contentSubtype;各条件任一命中即算匹配。 */
   function matchesKinds(item: Item, kinds: string[]): boolean {
     return kinds.some((k) =>
       k.startsWith('subtype:')
         ? item.contentSubtype === k.slice('subtype:'.length)
-        : item.contentKind === k,
+        : item.contentKind === k && (item.contentSubtype ?? null) === null,
     )
   }
 
@@ -87,9 +88,12 @@ const fakeBackend = vi.hoisted(() => {
         return { items: result, total: result.length }
       }
       case 'search_items': {
-        // ⚠️ I7:真实后端搜索不接收 kinds(前端也没传),这里故意忽略任何筛选口径
+        // W5:真实后端 search_items 已接收 kinds(与 list_items 同一过滤口径),
+        // 假后端对齐:先按 kinds 过滤,再按查询词搜索
+        const kinds = args?.kinds as string[] | undefined
         const query = String(args?.query ?? '').toLowerCase()
-        const result = sorted(state.items.filter((it) => it.title.toLowerCase().includes(query)))
+        const pool = kinds ? state.items.filter((it) => matchesKinds(it, kinds)) : state.items
+        const result = sorted(pool.filter((it) => it.title.toLowerCase().includes(query)))
         return { items: result, total: result.length }
       }
       case 'delete_item': {

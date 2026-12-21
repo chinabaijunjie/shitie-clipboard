@@ -395,8 +395,9 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(selectedRowTitle()).toBe('第二条')
   })
 
-  // 钉住当前行为(体检 I7:搜索不接收类型筛选),WP-7 会改写
-  it('搜索时类型筛选不生效:点筛选标签 list_items 带 kinds,search_items 不带 kinds', async () => {
+  // W5/WP-7 改写(原钉旧现状「search_items 不带 kinds」,真后端已接收 kinds):搜索必须沿用
+  // 类型筛选——search_items 带上同一个 kinds,被筛掉的类型经搜索也不回来。
+  it('搜索时类型筛选生效:search_items 带 kinds,被筛掉的类型不出现在搜索结果里', async () => {
     const user = userEvent.setup()
     fakeBackend.state.items = [
       makeItem(1, '文字甲', { lastCopiedAt: 1728800000300 }),
@@ -415,16 +416,49 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     ).toBe(true)
     expect(screen.queryByText('图片丙', { selector: 'li span' })).toBeNull()
 
-    // 接着在搜索框打字、等防抖过去 → search_items 参数里没有 kinds;
-    // 假后端(对齐真实后端)也忽略筛选 → 被滤掉的图片条目经搜索回来了
+    // 接着在搜索框打字、等防抖过去 → search_items 带上同一个筛选;
+    // 「丙」只命中图片丙、图片丙又被筛选滤掉 → 搜索无结果,被筛掉的类型不回来
     fakeBackend.state.calls = []
     await user.click(getSearchInput())
     await user.keyboard('丙')
     await waitFor(() => expect(callsOf('search_items')).toHaveLength(1))
     const searchArgs = callsOf('search_items')[0]?.args ?? {}
     expect(searchArgs['query']).toBe('丙')
-    expect(searchArgs).not.toHaveProperty('kinds')
+    expect(JSON.stringify(searchArgs['kinds'])).toBe(JSON.stringify(['text']))
+    await screen.findByText('0 条结果')
+    expect(screen.queryByText('图片丙', { selector: 'li span' })).toBeNull()
+  })
+
+  // W5 新增:搜索中切换筛选标签 → 以新筛选重新发起搜索(search_items,不是 list_items),
+  // 被新筛选拦住又放行的条目随重新搜索出现。
+  it('搜索中切换筛选标签:以新筛选重新发起 search_items,新筛选命中的条目出现', async () => {
+    const user = userEvent.setup()
+    fakeBackend.state.items = [
+      makeItem(1, '文字甲', { lastCopiedAt: 1728800000300 }),
+      makeItem(2, '文字乙', { lastCopiedAt: 1728800000200 }),
+      makeItem(3, '图片丙', { lastCopiedAt: 1728800000100, contentKind: 'image' }),
+    ]
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    const input = getSearchInput()
+    await user.click(input)
+    await user.keyboard('丙')
+    await screen.findByText('1 条结果') // 无筛选:只有图片丙命中「丙」
+
+    // 选着「文字」搜「丙」→ 丙只命中图片丙,被文字筛选滤掉 → 无结果
+    await user.click(screen.getByRole('button', { name: '文字' }))
+    await screen.findByText('0 条结果')
+    expect(screen.queryByText('图片丙', { selector: 'li span' })).toBeNull()
+
+    // 再点「图片」标签 → 以新筛选重新发起 search_items,图片丙出现
+    await user.click(screen.getByRole('button', { name: '图片' }))
+    await screen.findByText('1 条结果')
     expect(await screen.findByText('图片丙', { selector: 'li span' })).toBeInTheDocument()
+    expect(callsOf('list_items')).toHaveLength(0) // 搜索模式下换筛选不发 list_items
+    const lastSearch = callsOf('search_items').at(-1)?.args ?? {}
+    expect(JSON.stringify(lastSearch['kinds'])).toBe(JSON.stringify(['text', 'image'])) // 两个标签都选中
   })
 })
 
@@ -553,8 +587,9 @@ describe('面板呼出复位选中(window://shown)与搜索框属性', () => {
     expect(callsOf('list_items')).toHaveLength(0)
   })
 
-  // 类型筛选 + 搜索 → 呼出:退出搜索(搜索框清空、重拉全量),但类型筛选保留;
-  // 搜索曾把被筛掉的条目带回来(搜索不带筛选口径),呼出复位后它必须再次消失。
+  // 类型筛选 + 搜索 → 呼出:退出搜索(搜索框清空、重拉全量),但类型筛选保留。
+  // W5/WP-7 改写:搜索现在沿用筛选口径(带 kinds),选「图片」搜「文字」本就出不来;
+  // 原要钉的行为不变——呼出退出搜索、重拉的是带筛选的全量、选中落筛选结果第 0 条。
   it('类型筛选 + 搜索 → 呼出:退出搜索,筛选保留', async () => {
     const user = userEvent.setup()
     fakeBackend.state.items = [
@@ -566,21 +601,23 @@ describe('面板呼出复位选中(window://shown)与搜索框属性', () => {
     await settleMountDebounce()
     fakeBackend.state.calls = []
 
-    // 点「文字」筛选 → 只剩两条文字
-    await user.click(screen.getByRole('button', { name: '文字' }))
-    await screen.findByText('已加载全部 2 条')
+    // 点「图片」筛选 → 只剩图片丙
+    await user.click(screen.getByRole('button', { name: '图片' }))
+    await screen.findByText('已加载全部 1 条')
 
-    // 搜索「丙」→ 搜索忽略筛选,图片丙回到列表
+    // 搜索「文字」→ 搜索沿用筛选,两条文字出不来
     const input = getSearchInput()
     await user.click(input)
-    await user.keyboard('丙')
-    await screen.findByText('图片丙', { selector: 'li span' })
+    await user.keyboard('文字')
+    await screen.findByText('0 条结果')
+    expect(screen.queryByText('文字甲', { selector: 'li span' })).toBeNull()
 
     await firePanelShown()
     expect(input.value).toBe('') // 搜索词已清空
-    await screen.findByText('已加载全部 2 条') // 重拉的是筛选后的全量
-    expect(screen.queryByText('图片丙', { selector: 'li span' })).toBeNull() // 图片丙再次被筛掉
-    expect(callsOf('list_items').at(-1)?.args).toMatchObject({ kinds: ['text'] }) // 重拉带筛选口径
-    expect(selectedRowTitle()).toBe('文字甲') // 选中落筛选结果第 0 条
+    await screen.findByText('已加载全部 1 条') // 重拉的是筛选后的全量(只剩图片丙)
+    expect(screen.queryByText('文字甲', { selector: 'li span' })).toBeNull() // 文字仍被筛掉
+    expect(await screen.findByText('图片丙', { selector: 'li span' })).toBeInTheDocument()
+    expect(callsOf('list_items').at(-1)?.args).toMatchObject({ kinds: ['image'] }) // 重拉带筛选口径
+    expect(selectedRowTitle()).toBe('图片丙') // 选中落筛选结果第 0 条
   })
 })

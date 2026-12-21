@@ -73,6 +73,27 @@ export function mergePage(existing: ClipboardItem[], pageItems: ClipboardItem[])
 }
 
 /**
+ * 条目是否命中类型筛选(与后端 storage/items.rs::kind_where 同一个口径):
+ * - 没有筛选 → 命中
+ * - `subtype:xxx` → 比 contentSubtype
+ * - 普通值(text / image / file / mixed …)→ 比 contentKind,且要求条目**没有子类型**
+ *   (链接 / Markdown 有自己的筛选条件,不算普通的「文字」)
+ * 各条件任一命中即算命中。
+ */
+export function matchesKindFilter(
+  item: Pick<ClipboardItem, 'contentKind' | 'contentSubtype'>,
+  kinds: readonly string[],
+): boolean {
+  // 没有筛选 → 恒命中(与后端 kind_where 的 None/空 = 不过滤同口径)
+  if (kinds.length === 0) return true
+  return kinds.some((k) =>
+    k.startsWith('subtype:')
+      ? item.contentSubtype === k.slice('subtype:'.length)
+      : item.contentKind === k && (item.contentSubtype ?? null) === null,
+  )
+}
+
+/**
  * 把指定 id 的条目移到其分区的最前(不可变更新)。纯函数,可单测。
  *
  * - 置顶条目:移到置顶区最前
@@ -158,6 +179,11 @@ export function useClipboardItems(): UseClipboardItemsResult {
     totalRef.current = total
   }, [total])
 
+  // search_items / list_items 的 kinds 实参:空筛选传 undefined(后端 None = 不过滤);
+  // 拷贝一份,不把 state 数组引用直接交给 invoke 层
+  const kindsArg = (kinds: readonly string[]): string[] | undefined =>
+    kinds.length > 0 ? [...kinds] : undefined
+
   // 重新加载列表第 0 页(用当前 searchQuery + kindFilter 的 ref 值)
   const reload = useCallback(async () => {
     setLoading(true)
@@ -166,8 +192,8 @@ export function useClipboardItems(): UseClipboardItemsResult {
       const q = searchQueryRef.current
       const kinds = kindFilterRef.current
       const raw = q
-        ? await call<unknown>('search_items', { query: q, limit: PAGE_SIZE, offset: 0 })
-        : await call<unknown>('list_items', { limit: PAGE_SIZE, offset: 0, kinds: kinds.length > 0 ? kinds : undefined })
+        ? await call<unknown>('search_items', { query: q, limit: PAGE_SIZE, offset: 0, kinds: kindsArg(kinds) })
+        : await call<unknown>('list_items', { limit: PAGE_SIZE, offset: 0, kinds: kindsArg(kinds) })
       const page = ListPageSchema.parse(raw)
       setItems(page.items)
       setTotal(page.total)
@@ -190,8 +216,8 @@ export function useClipboardItems(): UseClipboardItemsResult {
       const q = searchQueryRef.current
       const kinds = kindFilterRef.current
       const raw = q
-        ? await call<unknown>('search_items', { query: q, limit: PAGE_SIZE, offset: existing.length })
-        : await call<unknown>('list_items', { limit: PAGE_SIZE, offset: existing.length, kinds: kinds.length > 0 ? kinds : undefined })
+        ? await call<unknown>('search_items', { query: q, limit: PAGE_SIZE, offset: existing.length, kinds: kindsArg(kinds) })
+        : await call<unknown>('list_items', { limit: PAGE_SIZE, offset: existing.length, kinds: kindsArg(kinds) })
       // 请求期间用户切换了搜索/筛选 → 这页已过期,丢弃(refresh 会重置到第 0 页)
       if (searchQueryRef.current !== q || kindFilterRef.current !== kinds) return
       const page = ListPageSchema.parse(raw)
@@ -236,17 +262,8 @@ export function useClipboardItems(): UseClipboardItemsResult {
       try {
         // §8 边界校验:事件 payload 同样经 Zod 校验
         const item = ClipboardItemSchema.parse(event.payload)
-        // 有类型筛选时,检查新 item 是否匹配任一筛选条件
-        const kinds = kindFilterRef.current
-        if (kinds.length > 0) {
-          const matches = kinds.some((filter) => {
-            if (filter.startsWith('subtype:')) {
-              return item.contentSubtype === filter.slice('subtype:'.length)
-            }
-            return item.contentKind === filter
-          })
-          if (!matches) return
-        }
+        // 有类型筛选时,按与后端 kind_where 同一个口径取舍(空筛选恒命中),见 matchesKindFilter
+        if (!matchesKindFilter(item, kindFilterRef.current)) return
         // CR 修复:重复复制(同 id)走后端 dedup 更新也会 emit,但列表长度不变——
         // 仅新增条目才递增 total,否则 total 单调虚增导致 hasMore 恒真
         const isNew = !itemsRef.current.some((it) => it.id === item.id)
@@ -292,8 +309,7 @@ export function useClipboardItems(): UseClipboardItemsResult {
       setSearchQuery(null)
       setLoading(true)
       try {
-        const kinds = kindFilterRef.current
-        const raw = await call<unknown>('list_items', { limit: PAGE_SIZE, offset: 0, kinds: kinds.length > 0 ? kinds : undefined })
+        const raw = await call<unknown>('list_items', { limit: PAGE_SIZE, offset: 0, kinds: kindsArg(kindFilterRef.current) })
         const page = ListPageSchema.parse(raw)
         setItems(page.items)
         setTotal(page.total)
@@ -307,7 +323,7 @@ export function useClipboardItems(): UseClipboardItemsResult {
     setSearchQuery(trimmed)
     setLoading(true)
     try {
-      const raw = await call<unknown>('search_items', { query: trimmed, limit: PAGE_SIZE, offset: 0 })
+      const raw = await call<unknown>('search_items', { query: trimmed, limit: PAGE_SIZE, offset: 0, kinds: kindsArg(kindFilterRef.current) })
       const page = ListPageSchema.parse(raw)
       setItems(page.items)
       setTotal(page.total)
