@@ -268,7 +268,7 @@ pub fn insert_or_update_multi(
             let new_id = tx.last_insert_rowid();
 
             // INSERT 所有 formats 行(失败则事务回滚)
-            insert_formats(&tx, new_id, formats)?;
+            insert_formats(&tx, new_id, formats, images_dir)?;
 
             new_id
         }
@@ -646,13 +646,37 @@ pub fn delete_all(conn: &Connection, images_dir: &Path) -> Result<usize, AppErro
 // 内部辅助
 // ============================================================
 
+/// 一行格式记录占用的字节数。
+///
+/// - 文本类格式(RTF / HTML / 文件链接等):按字节内容的长度
+/// - 图片格式(内容在磁盘文件里,data 为空):按 `images_dir` 下那个文件的大小。
+///   文件读不到按 0 记并告警——图片行入库前文件已由 image_store 写盘,读不到属于异常;
+///   告警只写格式名和相对路径,不写别的内容
+fn format_row_size(images_dir: &Path, fmt: &FormatInput<'_>) -> i64 {
+    if !fmt.data.is_empty() {
+        return fmt.data.len() as i64;
+    }
+    let Some(rel) = fmt.file_path else {
+        return 0;
+    };
+    match std::fs::metadata(images_dir.join(rel)) {
+        Ok(meta) => meta.len() as i64,
+        Err(e) => {
+            log::warn!("[storage] 图片文件 {rel} 读不到大小({e}),按 0 记");
+            0
+        }
+    }
+}
+
 /// 向 clipboard_formats 表插入多行(M4 抽出,供 insert_or_update_multi 复用)。
 ///
+/// size 口径见 `format_row_size`(文本按内容长度,图片按磁盘文件大小)。
 /// 返回 Result:任一 INSERT 失败即返回错误,调用方据此回滚事务。
 fn insert_formats(
     conn: &Connection,
     item_id: i64,
     formats: &[FormatInput<'_>],
+    images_dir: &Path,
 ) -> Result<(), AppError> {
     for fmt in formats {
         conn.execute(
@@ -663,7 +687,7 @@ fn insert_formats(
                 fmt.uti,
                 fmt.data,
                 fmt.file_path,
-                fmt.data.len() as i64,
+                format_row_size(images_dir, fmt),
             ],
         )
         .map_err(|e| AppError::internal(format!("INSERT formats ({}) 失败: {e}", fmt.uti)))?;
@@ -735,7 +759,7 @@ fn replace_formats(
                 fmt.uti,
                 fmt.data,
                 fmt.file_path,
-                fmt.data.len() as i64,
+                format_row_size(images_dir, fmt),
             ],
         )
         .map_err(|e| AppError::internal(format!("INSERT formats ({}) 失败: {e}", fmt.uti)))?;
@@ -1590,6 +1614,15 @@ mod tests {
             list(&conn, 10, 0, &dir, None).unwrap().is_empty(),
             "清空后列表应为空"
         );
+    }
+
+    // 大小记录测试(WP-6 F3)。不能用 #[path]:内联模块块的 #[path] 相对
+    // 「src/storage/items/tests/」解析且不做词法归一,该目录物理不存在,../ 打不出去;
+    // include! 相对 items.rs 自身所在目录(src/storage/)解析,直接指到与
+    // items_delete_tests.rs 同级的 items_size_tests.rs。内容内联为本子模块体,
+    // `use super::*;`(文件首行)照常指回 tests 模块,复用上面的私有助手。
+    mod size_tests {
+        include!("items_size_tests.rs");
     }
 }
 
