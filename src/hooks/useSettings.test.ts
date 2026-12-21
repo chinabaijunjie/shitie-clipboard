@@ -1,0 +1,169 @@
+/**
+ * useSettings 单测 — W8b 复核:SETTINGS_CLEANUP_FAILED 时状态要跟上后端
+ *
+ * 背景:update_settings 在「设置已保存,但按新上限清理失败」时返回
+ * SETTINGS_CLEANUP_FAILED(设置已持久化成功,不回滚)。前端若只在成功时
+ * setSettings,界面内存里留着旧设置;SettingsPanel 的 save 用
+ * { ...settings, ...patch } 拼完整设置再发 → 下次保存别的设置项时,
+ * 刚改的上限会被那份旧设置悄悄改回去。
+ *
+ * 覆盖(W8b 复核 U-1~U-4):
+ * - U-1 mount 加载 get_settings → settings 就位
+ * - U-2 update 成功 → 采纳后端返回(经 SettingsSchema 校验的那份)
+ * - U-3 update 失败(其它错误码)→ 错误原样抛出,settings 保持旧值
+ * - U-4 update 失败(SETTINGS_CLEANUP_FAILED)→ 错误照常抛出,但 settings
+ *   已更新为提交的新设置(后端已存上)
+ *
+ * mock 写法照 SpotlightPanel.status.test.tsx 开头:保留 @core/api 的真实导出
+ * (InvokeError / InvokeErrorCode 要参与 instanceof 判断,必须是真的),只替换 call。
+ */
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { useSettings } from './useSettings'
+import { InvokeError, InvokeErrorCode } from '@core/api'
+import type { Settings } from '@core/settings/models'
+
+// ============================================================
+// Mock @core/api(保留真实导出,只替换 call;按命令名配置行为)
+// ============================================================
+
+const settingsMock = vi.hoisted(() => ({
+  /** 按命令名配置 call 行为:handler() 的返回值即 resolve 值,抛错即 reject。未配置的命令快速失败 */
+  handlers: {} as Record<string, () => unknown>,
+}))
+
+vi.mock('@core/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@core/api')>()),
+  call: vi.fn(async (cmd: string, _args?: Record<string, unknown>) => {
+    const handler = settingsMock.handlers[cmd]
+    if (!handler) throw new Error(`settingsMock: 命令 ${cmd} 未配置 handler(测试夹具缺项)`)
+    return handler()
+  }),
+}))
+
+// ============================================================
+// 测试辅助
+// ============================================================
+
+/** 一份通过 SettingsSchema 校验的合法设置(可逐字段覆盖) */
+function makeSettings(extra?: Partial<Settings>): Settings {
+  return {
+    shortcut: 'CommandOrControl+Shift+V',
+    launchVisible: true,
+    maxItems: 50,
+    retentionDays: 0,
+    maxStorageMb: 0,
+    hideOnBlur: true,
+    enableSensitiveFilter: false,
+    theme: 'dark',
+    windowOpacity: 85,
+    ...extra,
+  }
+}
+
+/** flush 异步:等待 hook 内 async 调用完成 + React 状态更新生效(照 useClipboardItems.search.test.ts) */
+async function flushAsync(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+/** 渲染 hook 并等初次加载完成(旧设置就位),后续用例在它之上做 update */
+async function renderLoadedHook() {
+  settingsMock.handlers['get_settings'] = () => makeSettings()
+  const rendered = renderHook(() => useSettings())
+  await flushAsync()
+  expect(rendered.result.current.loading).toBe(false)
+  expect(rendered.result.current.settings).toEqual(makeSettings())
+  return rendered
+}
+
+beforeEach(() => {
+  settingsMock.handlers = {}
+  vi.clearAllMocks()
+})
+
+afterEach(() => {
+  settingsMock.handlers = {}
+})
+
+// ============================================================
+// U-1 ~ U-4(W8b 复核)
+// ============================================================
+
+describe('useSettings', () => {
+  it('U-1 loads_settings_on_mount', async () => {
+    settingsMock.handlers['get_settings'] = () => makeSettings()
+    const { result } = renderHook(() => useSettings())
+    expect(result.current.loading).toBe(true)
+
+    await flushAsync()
+
+    expect(result.current.loading).toBe(false)
+    expect(result.current.settings).toEqual(makeSettings())
+    expect(result.current.error).toBeNull()
+  })
+
+  it('U-2 update_success_adopts_backend_response', async () => {
+    const { result } = await renderLoadedHook()
+    const submitted = makeSettings({ maxStorageMb: 50, theme: 'light' })
+    const response = makeSettings({ maxStorageMb: 50, theme: 'light' })
+    settingsMock.handlers['update_settings'] = () => response
+
+    await act(async () => {
+      await result.current.update(submitted)
+    })
+
+    expect(result.current.settings).toEqual(response)
+  })
+
+  it('U-3 update_failure_with_other_code_keeps_old_settings', async () => {
+    const { result } = await renderLoadedHook()
+    const newSettings = makeSettings({ maxStorageMb: 50 })
+    settingsMock.handlers['update_settings'] = () => {
+      throw new InvokeError('SHORTCUT_REGISTER_FAILED', 'x')
+    }
+
+    let caught: unknown
+    await act(async () => {
+      await result.current.update(newSettings).catch((e) => {
+        caught = e
+      })
+    })
+
+    // 错误原样抛给调用方
+    expect(caught).toBeInstanceOf(InvokeError)
+    const err = caught as InvokeError
+    expect(err.code).toBe('SHORTCUT_REGISTER_FAILED')
+    expect(err.message).toBe('x')
+    // 非SETTINGS_CLEANUP_FAILED 的失败 → 后端没存上,settings 保持旧值
+    expect(result.current.settings).toEqual(makeSettings())
+  })
+
+  it('U-4 update_cleanup_failed_still_adopts_new_settings_and_rethrows', async () => {
+    const { result } = await renderLoadedHook()
+    const newSettings = makeSettings({ maxStorageMb: 50, theme: 'light' })
+    settingsMock.handlers['update_settings'] = () => {
+      throw new InvokeError(
+        InvokeErrorCode.SETTINGS_CLEANUP_FAILED,
+        '设置已保存，但按新上限清理失败：boom',
+      )
+    }
+
+    let caught: unknown
+    await act(async () => {
+      await result.current.update(newSettings).catch((e) => {
+        caught = e
+      })
+    })
+
+    // 错误照常抛给调用方(信息原样,不能吞)
+    expect(caught).toBeInstanceOf(InvokeError)
+    const err = caught as InvokeError
+    expect(err.code).toBe(InvokeErrorCode.SETTINGS_CLEANUP_FAILED)
+    expect(err.message).toBe('设置已保存，但按新上限清理失败：boom')
+    // 但后端已存上新设置,状态要跟上——否则下次保存别的项会把上限改回去
+    expect(result.current.settings).toEqual(newSettings)
+  })
+})

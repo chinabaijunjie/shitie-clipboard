@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 
-import { call } from '@core/api'
+import { call, InvokeError, InvokeErrorCode } from '@core/api'
 import { SettingsSchema } from '@core/settings/models'
 import type { Settings } from '@core/settings/models'
 
@@ -18,7 +18,7 @@ export interface UseSettingsResult {
   settings: Settings | null
   loading: boolean
   error: string | null
-  /** 更新设置(完整替换)。失败抛错给调用方处理。 */
+  /** 更新设置(完整替换)。失败抛错给调用方处理。SETTINGS_CLEANUP_FAILED 时设置已存上,状态照样更新,再抛错。 */
   update: (newSettings: Settings) => Promise<void>
 }
 
@@ -56,9 +56,18 @@ export function useSettings(): UseSettingsResult {
   }, [])
 
   const update = useCallback(async (newSettings: Settings) => {
-    const raw = await call<unknown>('update_settings', { newSettings })
-    const parsed = SettingsSchema.parse(raw)
-    setSettings(parsed)
+    try {
+      const raw = await call<unknown>('update_settings', { newSettings })
+      const parsed = SettingsSchema.parse(raw)
+      setSettings(parsed)
+    } catch (e) {
+      // 「设置已保存,但按新上限清理失败」:后端已经存上了新设置,这里也要跟上——
+      // 否则界面留着旧值,下次保存别的设置项时会把刚改的上限悄悄改回去。错误照常抛给调用方显示
+      if (e instanceof InvokeError && e.code === InvokeErrorCode.SETTINGS_CLEANUP_FAILED) {
+        setSettings(newSettings)
+      }
+      throw e
+    }
   }, [])
 
   return { settings, loading, error, update }

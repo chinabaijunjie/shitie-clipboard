@@ -8,12 +8,15 @@
 //! - get_settings:读当前设置
 //! - update_settings:写设置 + 联动(改快捷键→unregister/register,改自启→enable/disable)
 
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+use rusqlite::Connection;
 use tauri::State;
 
 use crate::error::{codes, AppError};
 use crate::settings::{self, Settings};
+use crate::storage::cleanup;
 
 /// 判断快捷键是否变化(纯函数,可单测)。
 pub fn shortcut_changed(old: &Settings, new: &Settings) -> bool {
@@ -23,6 +26,44 @@ pub fn shortcut_changed(old: &Settings, new: &Settings) -> bool {
 /// 判断是否需要触发自动清理(retention 或 capacity 任一启用)(纯函数,可单测)。
 pub fn should_run_cleanup(retention_days: i64, max_storage_mb: i64) -> bool {
     retention_days > 0 || max_storage_mb > 0
+}
+
+/// 三个上限(保留天数 / 容量 MB / 条数)任一变化即视为「变了」(纯函数,可单测)。
+pub fn cleanup_limits_changed(old: &Settings, new: &Settings) -> bool {
+    old.retention_days != new.retention_days
+        || old.max_storage_mb != new.max_storage_mb
+        || old.max_items != new.max_items
+}
+
+/// 设置保存后的联动:上限变了就立刻按新设置清一次。
+///
+/// 返回是否真的执行了清理(上限没变 → false,不动库)。
+/// 清理失败**不回滚设置**(设置已持久化成功),报 `SETTINGS_CLEANUP_FAILED`——
+/// 文案要说清「设置已保存」,别让用户以为没存上。
+pub fn cleanup_after_settings_update(
+    conn: &Connection,
+    old: &Settings,
+    new: &Settings,
+    images_dir: &Path,
+) -> Result<bool, AppError> {
+    if !cleanup_limits_changed(old, new) {
+        return Ok(false);
+    }
+    cleanup::run_cleanup(
+        conn,
+        new.retention_days,
+        new.max_storage_mb,
+        new.max_items,
+        images_dir,
+    )
+    .map_err(|e| {
+        log::error!("[settings] 按新上限清理失败: {} {}", e.code, e.message);
+        AppError::new(
+            codes::SETTINGS_CLEANUP_FAILED,
+            format!("设置已保存，但按新上限清理失败：{}", e.message),
+        )
+    })?;
+    Ok(true)
 }
 
 /// 读取设置的完整快照(命令路径专用)。
@@ -68,6 +109,8 @@ pub fn get_settings(state: State<'_, crate::AppState>) -> Result<Settings, AppEr
 ///
 /// 联动副作用:
 /// - shortcut 变化 → unregister 旧快捷键 + register 新快捷键
+/// - 上限(保留天数 / 容量 / 条数)变化 → 立刻按新设置清一次;清理失败不回滚设置,
+///   返回 `SETTINGS_CLEANUP_FAILED`(文案说明「设置已保存」)
 /// - autostart 由前端直接调 autostart 插件(不走 update_settings),此处不管
 ///
 /// ⚠️ 快捷键 register 失败时回滚 settings(保持旧快捷键)+ 返回错误。
@@ -117,6 +160,14 @@ pub fn update_settings(
     *current = new_settings.clone();
     drop(current); // 显式释放锁(虽然 drop guard 也行,这里清晰)
 
+    // 联动:上限变了就立刻按新设置清一次(放锁之后做,别挡住监听线程读设置)
+    cleanup_after_settings_update(
+        &state.db(),
+        &old_settings,
+        &new_settings,
+        state.images_dir(),
+    )?;
+
     log::info!(
         "[settings] 更新设置: shortcut={} launch_visible={} max_items={} retention_days={} max_storage_mb={} hide_on_blur={}",
         new_settings.shortcut,
@@ -133,7 +184,11 @@ pub fn update_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::params;
+    use rusqlite::Connection;
+    use std::path::Path;
     use std::sync::Mutex;
+    use crate::storage::init_db_in_memory;
 
     fn make_settings(shortcut: &str) -> Settings {
         Settings {
@@ -189,6 +244,202 @@ mod tests {
     #[test]
     fn should_run_cleanup_both_enabled() {
         assert!(should_run_cleanup(7, 50));
+    }
+
+    // ===== 保存设置后的联动清理(调小上限立刻清一次,补审 F13) =====
+
+    #[test]
+    fn cleanup_limits_changed_only_when_a_limit_changes() {
+        let old = make_settings("Cmd+Shift+V");
+
+        // 三个上限任一变化 → true(调大、调小都算)
+        let new = Settings {
+            max_storage_mb: 50,
+            ..make_settings("Cmd+Shift+V")
+        };
+        assert!(cleanup_limits_changed(&old, &new), "容量调大 → true");
+        let new = Settings {
+            max_storage_mb: 5,
+            ..make_settings("Cmd+Shift+V")
+        };
+        assert!(cleanup_limits_changed(&old, &new), "容量调小 → true");
+        let new = Settings {
+            retention_days: 7,
+            ..make_settings("Cmd+Shift+V")
+        };
+        assert!(cleanup_limits_changed(&old, &new), "保留天数变化 → true");
+        let new = Settings {
+            max_items: 100,
+            ..make_settings("Cmd+Shift+V")
+        };
+        assert!(cleanup_limits_changed(&old, &new), "条数上限变化 → true");
+
+        // 只改非上限字段 → false
+        let new = Settings {
+            shortcut: "Cmd+Shift+Q".into(),
+            ..make_settings("Cmd+Shift+V")
+        };
+        assert!(!cleanup_limits_changed(&old, &new), "只改 shortcut → false");
+        let new = Settings {
+            hide_on_blur: !old.hide_on_blur,
+            ..make_settings("Cmd+Shift+V")
+        };
+        assert!(!cleanup_limits_changed(&old, &new), "只改 hide_on_blur → false");
+        let new = Settings {
+            theme: "light".into(),
+            ..make_settings("Cmd+Shift+V")
+        };
+        assert!(!cleanup_limits_changed(&old, &new), "只改 theme → false");
+        let new = Settings {
+            window_opacity: 50,
+            ..make_settings("Cmd+Shift+V")
+        };
+        assert!(!cleanup_limits_changed(&old, &new), "只改 window_opacity → false");
+
+        // 完全相同 → false
+        assert!(!cleanup_limits_changed(&old, &old), "完全相同 → false");
+    }
+
+    // ----- 夹具:内存库 + 三条各 2MB 的纯文本条目 -----
+
+    /// 内存库 + 三条条目(title/last_copied_at:A=1000 / B=2000 / C=3000),
+    /// 每条一行纯文本格式、size = 2_000_000(不写真文件,只让容量算法有数可算)。
+    /// 格式行不带 file_path → 清理不会碰图片目录,images_dir 传 Path::new("") 即可。
+    fn db_with_three_2mb_items() -> Connection {
+        let conn = init_db_in_memory().expect("内存 DB 初始化应成功");
+        for (title, last_copied_at) in [("A", 1000), ("B", 2000), ("C", 3000)] {
+            conn.execute(
+                "INSERT INTO clipboard_items (first_copied_at, last_copied_at, copy_count, title, content_kind) \
+                 VALUES (?1, ?2, 1, ?3, 'text')",
+                params![last_copied_at, last_copied_at, title],
+            )
+            .expect("插入条目应成功");
+            let item_id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO clipboard_formats (item_id, uti, data_blob, file_path, size) \
+                 VALUES (?1, 'public.utf8-plain-text', NULL, NULL, 2000000)",
+                params![item_id],
+            )
+            .expect("插入格式行应成功");
+        }
+        conn
+    }
+
+    /// 剩余条目的 title 列表(按 title 升序,断言稳定)。
+    fn remaining_titles(conn: &Connection) -> Vec<String> {
+        let mut stmt = conn
+            .prepare("SELECT title FROM clipboard_items ORDER BY title ASC")
+            .expect("prepare 查剩余 title 应成功");
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .expect("查剩余 title 应成功")
+            .filter_map(Result::ok)
+            .collect()
+    }
+
+    #[test]
+    fn cleanup_after_update_noop_when_limits_unchanged() {
+        let conn = db_with_three_2mb_items();
+        let old = make_settings("Cmd+Shift+V"); // 容量 0 = 不限
+        let new = make_settings("Cmd+Shift+V");
+
+        let ran =
+            cleanup_after_settings_update(&conn, &old, &new, Path::new("")).expect("上限没变应 Ok");
+        assert!(!ran, "上限没变 → 返回 false,不清理");
+        assert_eq!(remaining_titles(&conn), vec!["A", "B", "C"], "三条都还在");
+    }
+
+    #[test]
+    fn cleanup_after_update_lowers_storage_limit_deletes_oldest_first() {
+        let conn = db_with_three_2mb_items();
+        let old = make_settings("Cmd+Shift+V"); // 容量 0 = 不限
+        let new = Settings {
+            max_storage_mb: 5,
+            ..make_settings("Cmd+Shift+V")
+        };
+
+        let ran = cleanup_after_settings_update(&conn, &old, &new, Path::new(""))
+            .expect("按新上限清理应成功");
+        assert!(ran, "上限变了 → 返回 true");
+        // 三条共 6_000_000 字节,5 MB = 5_242_880,超 757_120 → 删最旧一条(放出 2_000_000)即够,停手
+        assert_eq!(
+            remaining_titles(&conn),
+            vec!["B", "C"],
+            "最旧的 A(last_copied_at=1000)没了,剩两条"
+        );
+        let total =
+            crate::storage::cleanup::total_storage_bytes(&conn).expect("查剩余总容量应成功");
+        assert!(total <= 5 * 1024 * 1024, "剩余 SUM(size) 应 ≤ 5 MB,实际 {total}");
+        assert_eq!(total, 4_000_000, "剩 B/C 两条,各 2MB");
+    }
+
+    #[test]
+    fn cleanup_after_update_limit_below_one_item_deletes_all_unpinned() {
+        let conn = db_with_three_2mb_items();
+        let old = make_settings("Cmd+Shift+V"); // 容量 0 = 不限
+        let new = Settings {
+            max_storage_mb: 1,
+            ..make_settings("Cmd+Shift+V")
+        };
+
+        let ran = cleanup_after_settings_update(&conn, &old, &new, Path::new(""))
+            .expect("按新上限清理应成功");
+        assert!(ran, "上限变了 → 返回 true");
+        // 1 MB = 1_048_576,超 4_951_424 → 每条 2MB,删两条只放出 4_000_000 仍不够 → 三条全删
+        assert_eq!(
+            remaining_titles(&conn),
+            Vec::<String>::new(),
+            "三条全没了(每条 2 MB,单条就超 1 MB)"
+        );
+    }
+
+    #[test]
+    fn cleanup_after_update_pinned_item_survives() {
+        let conn = db_with_three_2mb_items();
+        // 置顶最新那条(C,last_copied_at = 3000)
+        conn.execute("UPDATE clipboard_items SET pinned = 1 WHERE title = 'C'", [])
+            .expect("置顶应成功");
+        let old = make_settings("Cmd+Shift+V"); // 容量 0 = 不限
+        let new = Settings {
+            max_storage_mb: 1,
+            ..make_settings("Cmd+Shift+V")
+        };
+
+        let ran = cleanup_after_settings_update(&conn, &old, &new, Path::new(""))
+            .expect("按新上限清理应成功");
+        assert!(ran, "上限变了 → 返回 true");
+        assert_eq!(remaining_titles(&conn), vec!["C"], "只剩置顶那一条");
+    }
+
+    #[test]
+    fn cleanup_after_update_failure_reports_saved_settings() {
+        let conn = db_with_three_2mb_items();
+        // 触发器让所有 DELETE 都失败 → 清理事务回滚,条目全保留
+        conn.execute_batch(
+            "CREATE TRIGGER fail_delete BEFORE DELETE ON clipboard_items \
+             BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .expect("建触发器应成功");
+        let old = make_settings("Cmd+Shift+V"); // 容量 0 = 不限
+        let new = Settings {
+            max_storage_mb: 1,
+            ..make_settings("Cmd+Shift+V")
+        };
+
+        let err = cleanup_after_settings_update(&conn, &old, &new, Path::new("")).unwrap_err();
+        assert_eq!(
+            err.code, codes::SETTINGS_CLEANUP_FAILED,
+            "应报 SETTINGS_CLEANUP_FAILED,而不是吞掉或归 UNKNOWN"
+        );
+        assert!(
+            err.message.contains("设置已保存"),
+            "文案要说清「设置已保存」,实际: {}",
+            err.message
+        );
+        assert_eq!(
+            remaining_titles(&conn),
+            vec!["A", "B", "C"],
+            "清理事务回滚,三条都还在"
+        );
     }
 
     // ===== 命令路径锁中毒测试(不 panic,向上传播错误) =====

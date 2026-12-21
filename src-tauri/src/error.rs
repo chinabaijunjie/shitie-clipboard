@@ -45,6 +45,9 @@ pub mod codes {
     pub const ITEM_PINNED: &str = "ITEM_PINNED";
     /// 条目内容不可用(回填的准备阶段:所有格式都缺失、损坏或读不出,此时剪贴板还没被碰)
     pub const ITEM_CONTENT_UNAVAILABLE: &str = "ITEM_CONTENT_UNAVAILABLE";
+    /// 设置已保存成功,但随后按新上限做的清理失败(设置不回滚,只是旧条目暂时没清掉;
+    /// 下一次复制触发的自动清理会再试)
+    pub const SETTINGS_CLEANUP_FAILED: &str = "SETTINGS_CLEANUP_FAILED";
 }
 
 /// Tauri command 统一错误类型,序列化为 `{ code, message }` 给前端。

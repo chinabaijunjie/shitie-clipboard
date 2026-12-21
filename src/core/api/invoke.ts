@@ -48,6 +48,8 @@ export const InvokeErrorCode = {
   ITEM_PINNED: 'ITEM_PINNED',
   /** 条目内容不可用(回填的准备阶段:所有格式都缺失、损坏或读不出,此时剪贴板还没被碰) */
   ITEM_CONTENT_UNAVAILABLE: 'ITEM_CONTENT_UNAVAILABLE',
+  /** 设置已保存,但按新上限清理失败(设置不回滚) */
+  SETTINGS_CLEANUP_FAILED: 'SETTINGS_CLEANUP_FAILED',
 } as const
 
 export type InvokeErrorCode = (typeof InvokeErrorCode)[keyof typeof InvokeErrorCode]
