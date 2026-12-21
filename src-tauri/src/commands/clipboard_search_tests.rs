@@ -62,3 +62,60 @@ fn search_page_none_and_empty_slice_same_result() {
     assert_eq!(no_ids, empty_ids);
     assert_eq!(no_filter.total, 3, "三份「苹果」都应命中");
 }
+
+// ===== 列表路径(list_page_with_conn)的筛选口径守护 =====
+// 「文字」筛选不得把 text+link 的条目带出来(kind_where 对普通值要求无子类型)。
+// 与搜索路径共用同一 WHERE 构建,但列表这条路径单独守着,防止只改了搜索侧的回归。
+
+#[test]
+fn list_page_with_plain_text_kind_excludes_link_items() {
+    let conn = setup_kind_page_data();
+    let dir = test_images_dir();
+    let page = list_page_with_conn(
+        &conn,
+        50,
+        0,
+        &dir,
+        Some(&["text".to_string()]),
+    )
+    .unwrap();
+    assert_eq!(page.items.len(), 1, "「文字」筛选不应把 text+link 条目带出来");
+    assert_eq!(page.items[0].title, "苹果文字");
+    assert_eq!(page.total, 1, "total 同口径,只计无子类型的 text");
+}
+
+#[test]
+fn list_page_with_subtype_kind_returns_only_link() {
+    let conn = setup_kind_page_data();
+    let dir = test_images_dir();
+    let page = list_page_with_conn(
+        &conn,
+        50,
+        0,
+        &dir,
+        Some(&["subtype:link".to_string()]),
+    )
+    .unwrap();
+    assert_eq!(page.items.len(), 1, "「链接」筛选只应命中 text+link 那条");
+    assert_eq!(page.items[0].title, "苹果链接");
+    assert_eq!(page.total, 1);
+}
+
+#[test]
+fn list_page_with_plain_and_subtype_kinds_is_union() {
+    let conn = setup_kind_page_data();
+    let dir = test_images_dir();
+    let page = list_page_with_conn(
+        &conn,
+        50,
+        0,
+        &dir,
+        Some(&["text".to_string(), "subtype:link".to_string()]),
+    )
+    .unwrap();
+    assert_eq!(page.items.len(), 2, "文字 + 链接 = 并集两条");
+    let mut titles: Vec<&str> = page.items.iter().map(|i| i.title.as_str()).collect();
+    titles.sort();
+    assert_eq!(titles, vec!["苹果文字", "苹果链接"], "不应混入苹果图片");
+    assert_eq!(page.total, 2);
+}

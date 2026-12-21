@@ -138,8 +138,8 @@ pub fn compute_pinyin(title: &str) -> (String, String) {
 
 /// 存储统计(设置面板「存储」模块用,序列化给前端)。
 ///
-/// `by_kind` 按 contentKind 分组计数;`link` / `markdown` 是预留位,
-/// 当前始终为 0(后期加智能检测逻辑后填充)。
+/// `by_kind` 按类型分组计数;`link` / `markdown` 是带子类型的条目数
+/// (从 text / rich 里拆出来单独计)。`total` 是全部条目数,等于各分项之和。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageStats {

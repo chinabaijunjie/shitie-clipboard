@@ -742,3 +742,8 @@ fn test_images_dir() -> std::path::PathBuf {
     /// 用例本体在 clipboard_search_tests.rs;挂成子模块以复用上面的私有助手。
     #[path = "clipboard_search_tests.rs"]
     mod search_kinds;
+
+    /// 存储统计专项测试(总数含链接 / Markdown),用例本体在 clipboard_stats_tests.rs;
+    /// 挂成子模块以复用上面的私有助手。
+    #[path = "clipboard_stats_tests.rs"]
+    mod stats;

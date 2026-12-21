@@ -574,7 +574,8 @@ pub fn copy_back(
 pub fn storage_stats_with_conn(conn: &Connection) -> Result<StorageStats, AppError> {
     let kind_map = items::count_by_kind(conn)?;
     let by_kind = items::storage_by_kind_from_map(&kind_map);
-    let total: i64 = by_kind.text + by_kind.rich + by_kind.image + by_kind.file + by_kind.mixed;
+    // 总数 = 各分组的条数相加(链接 / Markdown 是带子类型的条目,也算在内;以后再加子类型也不会漏)
+    let total: i64 = kind_map.values().copied().sum();
     let storage_bytes = cleanup::total_storage_bytes(conn)?;
     let pinned = items::count_pinned(conn)?;
     Ok(StorageStats {
