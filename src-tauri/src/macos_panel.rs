@@ -80,7 +80,7 @@ unsafe fn cf_to_string(s: *const std::ffi::c_void) -> String {
     String::from_utf8_lossy(&buf[..end]).into_owned()
 }
 
-/// 按输入源 ID 切换(CR 修复:CF 对象即用即释,Find+Select 合一避免跨函数持有借来指针)。
+/// 按输入源 ID 切换(CF 对象即用即释,Find+Select 合一避免跨函数持有借来指针)。
 /// 返回是否成功找到并切换。
 fn select_enabled_input_source(id: &str) -> bool {
     unsafe {
@@ -125,7 +125,7 @@ fn switch_to_abc_and_save() {
         let current_id = cf_to_string(TISGetInputSourceProperty(current, kTISPropertyInputSourceID as *const _));
         CFRelease(current);
         if current_id.is_empty() {
-            // CR 修复:读取失败(空串)时仍保存占位,避免 restore 阶段误把 ABC 当作用户原输入源
+            // 读取失败(空串)时仍保存占位,避免 restore 阶段误把 ABC 当作用户原输入源
             log::warn!("[input-source] 读取当前输入源 ID 失败,保存占位符以防误恢复");
             *SAVED_INPUT_SOURCE_ID.lock().unwrap() = Some(String::new());
         } else {

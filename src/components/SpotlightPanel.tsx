@@ -32,7 +32,7 @@ import { ItemPreviewPanel } from '@components/ItemPreviewPanel'
 /** 探活状态(M0 遗留):checking 探活中 / ready 就绪 / timeout 超时 */
 export type ProbeStatus = 'checking' | 'ready' | 'timeout'
 
-/** WP-4b:右上角状态位的呈现种类。stopped = 监听线程已停止(优先于一切探活状态);shortcut = 快捷键没注册成功(仅次于 stopped);events = 事件监听注册失败(仅次于 stopped、优先于 shortcut) */
+/** 右上角状态位的呈现种类。stopped = 监听线程已停止(优先于一切探活状态);events = 事件监听注册失败(仅次于 stopped);shortcut = 快捷键没注册成功(排在 stopped、events 之后) */
 export type StatusKind = 'ready' | 'checking' | 'timeout' | 'stopped' | 'shortcut' | 'events'
 
 /** 状态位的呈现(纯函数 statusIndicator 的返回):kind 决定长相,label 决定文案 */
@@ -41,7 +41,7 @@ export interface StatusIndicator {
   readonly label: string
 }
 
-/** WP-4b:监听已停止的提示文案(界面与测试共用这一份文案) */
+/** 监听已停止的提示文案(界面与测试共用这一份文案) */
 export const WATCHER_STOPPED_LABEL = '监听已停止，请重启应用'
 
 /** 快捷键没注册成功时的提示文案(界面与测试共用这一份文案) */
@@ -170,7 +170,7 @@ function StatusIndicatorView({
 /** 探活超时(ms) */
 const PROBE_TIMEOUT_MS = 5000
 
-/** 置顶条目删除拦截提示(体检 I2:置顶条目不允许删除)。前端预判与后端 ITEM_PINNED 兜底显示同一句 */
+/** 置顶条目删除拦截提示(置顶条目不允许删除)。前端预判与后端 ITEM_PINNED 兜底显示同一句 */
 const PINNED_DELETE_HINT = '置顶条目不能删除，先按 P 取消置顶'
 
 /** 操作错误提示的自动清除时间(ms) */
@@ -225,7 +225,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
   const { items, loading, error, listenFailed, total, hasMore, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, moveToFront, togglePin } = useClipboardItems()
   // 监听线程是否已停止:应用级状态(useWatcherStopped 模块级闩锁),不随本面板卸载丢失
   const watcherStopped = useWatcherStopped()
-  // 选中状态只存「条目 id」(WP-2 体检 I3):列表重排(置顶/回填前置/新条目插入/删除)时,
+  // 选中状态只存「条目 id」:列表重排(置顶/回填前置/新条目插入/删除)时,
   // 选中的自然是同一条;null = 无选中行(呼出复位后的瞬态,或列表为空;非空列表会被下方回落 effect 自动补选第 0 条)。
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [probe, setProbe] = useState<ProbeStatus>('checking')
@@ -246,7 +246,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
 
   // 「面板已显示」或「有新内容」任一订阅重试耗尽
   const eventsBroken = shownListenFailed || listenFailed
-  // 右上角状态位(WP-4b):watcherStopped 优先于一切,快捷键没注册成功次之,详情见 statusIndicator
+  // 右上角状态位:watcherStopped 优先于一切,事件监听失败次之,快捷键没注册成功再次之,详情见 statusIndicator
   const status = statusIndicator(probe, watcherStopped, shortcutState, eventsBroken)
 
   // 列表滚动触底(距底 < 200px)→ 加载下一页
@@ -352,7 +352,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     () => setShownListenFailed(true),
   )
 
-  // 回填选中条目(WP-2:按 id 找条目,取不到早退)
+  // 回填选中条目(按 id 找条目,取不到早退)
   const handleCopyBack = useCallback(
     async (id: number) => {
       const item = items.find((it) => it.id === id)
@@ -375,13 +375,13 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     [items, showActionError, moveToFront, searchText],
   )
 
-  // 删除选中条目(WP-2:按 id 找条目;删除成功后选中「删除前紧挨在它下面的那条」)
+  // 删除选中条目(按 id 找条目;删除成功后选中「删除前紧挨在它下面的那条」)
   const handleDelete = useCallback(
     async (id: number) => {
       const index = items.findIndex((it) => it.id === id)
       const item = items[index]
       if (!item) return
-      // 置顶条目不允许删除(体检 I2):前端预判拦截,不发请求
+      // 置顶条目不允许删除:前端预判拦截,不发请求
       if (item.pinned) {
         showActionError(PINNED_DELETE_HINT)
         return
@@ -405,7 +405,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     [items, deleteItem, showActionError],
   )
 
-  // 切换置顶选中条目(WP-2:按 id 找条目)
+  // 切换置顶选中条目(按 id 找条目)
   const handleTogglePin = useCallback(
     async (id: number) => {
       const item = items.find((it) => it.id === id)
@@ -422,9 +422,9 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
 
   // 键盘交互
   useEffect(() => {
-    // WP-3:↑↓ 移动选中(聚焦/非聚焦分支共用):nextIndex 算新下标 → 存对应条目的 id(WP-2 口径)
+    // ↑↓ 移动选中(聚焦/非聚焦分支共用):nextIndex 算新下标 → 存对应条目的 id
     const moveSelection = (direction: -1 | 1) => {
-      // CR 修复:loadMore 副作用移出 setState updater(updater 需纯函数,StrictMode 下会双调)
+      // loadMore 副作用移出 setState updater(updater 需纯函数,StrictMode 下会双调)
       const next = nextIndex(selectedIndex, direction, items.length)
       setSelectedId(items[next]?.id ?? null)
       // 只在向下且接近已加载尾部(剩 3 条内)→ 预加载下一页,保证连续导航不断档
@@ -432,7 +432,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     }
     const onKey = (e: KeyboardEvent) => {
       const searchFocused = document.activeElement === searchInputRef.current
-      // 搜索框聚焦时(WP-3):Esc 两段式;↓ / ↑ 失焦并移动选中;回车回填;其余交给输入框
+      // 搜索框聚焦时:Esc 两段式;↓ / ↑ 失焦并移动选中;回车回填;其余交给输入框
       if (searchFocused) {
         if (e.key === 'Escape') {
           e.preventDefault()
@@ -452,7 +452,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
         }
         // 回车:列表空 → 不动;有选中 → 回填选中;无选中 → 回填结果第 0 条并设为选中
         else if (e.key === 'Enter') {
-          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+回车不回填(补审 I11:全局快捷键常占用)
+          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+回车不回填(全局快捷键常占用)
           if (items.length === 0) return
           e.preventDefault()
           const target = selectedItem ?? items[0]
@@ -484,21 +484,21 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
           moveSelection(1)
           break
         case 'Enter':
-          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+回车不回填(补审 I11)
+          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+回车不回填
           if (items.length === 0) return
           e.preventDefault()
           if (selectedItem) void handleCopyBack(selectedItem.id)
           break
         case 'Backspace':
         case 'Delete':
-          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+⌫ 不删(补审 F11:误触删条目最疼)
+          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+⌫ 不删(误触删条目最疼)
           if (items.length === 0) return
           e.preventDefault()
           if (selectedItem) void handleDelete(selectedItem.id)
           break
         case 'p':
         case 'P':
-          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+P 不置顶(⇧ 放行:大写 P 靠它,补审 S14)
+          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+P 不置顶(⇧ 放行:大写 P 靠它)
           if (items.length === 0) return
           e.preventDefault()
           if (selectedItem) void handleTogglePin(selectedItem.id)
@@ -578,7 +578,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
                         ? kindFilter.filter((k) => k !== tag.filter)
                         : [...kindFilter, tag.filter]
                       setKindFilter(next)
-                      // WP-2:保持「选中第 0 条」口径,但存的是当前列表第 0 条的 id
+                      // 保持「选中第 0 条」口径,但存的是当前列表第 0 条的 id
                       // (筛选结果出来后若它不在结果里,由回落规则自然落到结果的第 0 条)
                       setSelectedId(items[0]?.id ?? null)
                     }}
@@ -612,7 +612,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
               <ClipboardList
                 items={items}
                 selectedIndex={selectedIndex}
-                /* ClipboardList 的下标接口不变(WP-2):这里把下标翻成条目 id 再交给 handler */
+                /* ClipboardList 的下标接口不变:这里把下标翻成条目 id 再交给 handler */
                 onSelect={(index) => setSelectedId(items[index]?.id ?? null)}
                 onCopyBack={(index) => {
                   const id = items[index]?.id
