@@ -13,21 +13,30 @@
  * @tauri-apps/api/event 的 mock 在本文件里自己写一份按事件名存的
  * (套件里那个单槽 mock 是给别的文件用的,不动套件)。
  */
-import { callsOf, fakeBackend, renderLoadedPanel, resetFakeBackend } from '@/test/spotlightTestKit'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { callsOf, fakeBackend, renderLoadedPanel, resetFakeBackend, selectedRowIndex } from '@/test/spotlightTestKit'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 
-import { SHORTCUT_FAILED_LABEL, WATCHER_STOPPED_LABEL, statusIndicator } from '@components/SpotlightPanel'
+import { EVENTS_FAILED_LABEL, SHORTCUT_FAILED_LABEL, WATCHER_STOPPED_LABEL, statusIndicator } from '@components/SpotlightPanel'
 import { __resetWatcherStoppedForTest } from '@hooks/useWatcherStopped'
 
 // 按事件名存回调的 event mock(本文件私有;面板数据 hook 只注册 added,
-// watcher-stopped 由应用级模块 useWatcherStopped 注册——同一份 mock 按事件名都能接住)
+// watcher-stopped 由应用级模块 useWatcherStopped 注册——同一份 mock 按事件名都能接住)。
+// failTimes:按事件名预置的注册失败次数,listen 被调时 >0 就减一并 throw(用完为止),驱动重试路径;
+// callCounts:按事件名记的 listen 调用次数,断言「重试耗尽后不再重试」用。
 const statusMock = vi.hoisted(() => ({
   callbacks: {} as Record<string, (event: { payload: unknown }) => void>,
+  failTimes: {} as Record<string, number>,
+  callCounts: {} as Record<string, number>,
 }))
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async (event: string, cb: (event: { payload: unknown }) => void) => {
+    statusMock.callCounts[event] = (statusMock.callCounts[event] ?? 0) + 1
+    if ((statusMock.failTimes[event] ?? 0) > 0) {
+      statusMock.failTimes[event] -= 1
+      throw new Error(`注册失败(${event})`)
+    }
     statusMock.callbacks[event] = cb
     return () => {
       delete statusMock.callbacks[event]
@@ -49,9 +58,16 @@ vi.mock('@tauri-apps/api/core', () => ({
 beforeEach(() => {
   resetFakeBackend()
   statusMock.callbacks = {}
+  statusMock.failTimes = {}
+  statusMock.callCounts = {}
   // 闩锁与注册标记是 useWatcherStopped 的模块级状态,用例之间必须复位,
   // 否则前一个用例的置位会污染后一个用例的初值断言
   __resetWatcherStoppedForTest()
+})
+
+// 需要重试的用例自开假计时器;这里兜底恢复真实计时器,防泄漏到后续用例
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 /** 手动触发某事件名的后端 emit(payload 与 Rust emit 对齐:watcher-stopped 为原因字符串) */
@@ -244,5 +260,167 @@ describe('SpotlightPanel 快捷键没注册成功显示(集成)', () => {
     await waitFor(() => expect(callsOf('get_shortcut_status')).toHaveLength(2))
     expect(screen.queryByText(SHORTCUT_FAILED_LABEL)).toBeNull()
     expect(screen.queryByRole('status')).toBeNull()
+  })
+})
+
+// ============================================================
+// 纯函数 statusIndicator:事件监听注册失败(自动重试耗尽)的呈现与优先级
+// ============================================================
+
+describe('statusIndicator 事件监听注册失败(纯函数)', () => {
+  it('事件监听注册失败 → events 种类 + 提示文案常量(探活已就绪、快捷键正常)', () => {
+    expect(statusIndicator('ready', false, 'ok', true)).toEqual({
+      kind: 'events',
+      label: EVENTS_FAILED_LABEL,
+    })
+  })
+
+  it('监听已停止优先于事件监听注册失败(两者同现时仍显示停止)', () => {
+    expect(statusIndicator('ready', true, 'failed', true)).toEqual({
+      kind: 'stopped',
+      label: WATCHER_STOPPED_LABEL,
+    })
+  })
+
+  it('事件监听注册失败优先于快捷键没注册成功(两者同现时显示事件失败)', () => {
+    expect(statusIndicator('ready', false, 'failed', true)).toEqual({
+      kind: 'events',
+      label: EVENTS_FAILED_LABEL,
+    })
+  })
+
+  it('事件监听注册失败优先于三种探活结果(各验一次)', () => {
+    for (const probe of ['ready', 'checking', 'timeout'] as const) {
+      expect(statusIndicator(probe, false, 'ok', true)).toEqual({
+        kind: 'events',
+        label: EVENTS_FAILED_LABEL,
+      })
+    }
+  })
+
+  it('第四个参数不传或显式 false:结果与三个参数版一致(三种探活 × 快捷键取值挑代表)', () => {
+    // 不传 shortcut / eventsBroken(两个默认参数全用上)
+    expect(statusIndicator('ready', false)).toEqual({ kind: 'ready', label: '后端就绪' })
+    expect(statusIndicator('timeout', true)).toEqual({ kind: 'stopped', label: WATCHER_STOPPED_LABEL })
+    // 传 shortcut、不传 eventsBroken
+    expect(statusIndicator('ready', false, 'failed')).toEqual({ kind: 'shortcut', label: SHORTCUT_FAILED_LABEL })
+    expect(statusIndicator('checking', false, 'ok')).toEqual({ kind: 'checking', label: '连接中…' })
+    expect(statusIndicator('checking', false, 'unknown')).toEqual({ kind: 'checking', label: '连接中…' })
+    // eventsBroken 显式 false
+    expect(statusIndicator('ready', false, 'ok', false)).toEqual({ kind: 'ready', label: '后端就绪' })
+    expect(statusIndicator('timeout', false, 'failed', false)).toEqual({ kind: 'shortcut', label: SHORTCUT_FAILED_LABEL })
+    expect(statusIndicator('timeout', false, 'unknown', false)).toEqual({ kind: 'timeout', label: '连接超时' })
+  })
+
+  it('事件监听失败提示文案常量值一字不差(界面与测试共用这一份文案)', () => {
+    expect(EVENTS_FAILED_LABEL).toBe('事件监听失败，请重启应用')
+  })
+})
+
+// ============================================================
+// 集成:两个订阅(shown / added)注册重试耗尽后,顶栏出现事件失败提示
+// ============================================================
+
+describe('SpotlightPanel 事件监听注册失败显示(集成)', () => {
+  /** 开假计时器(跟随真实时间,findBy 与 waitFor 照常可用)并静音生产代码的 console.error */
+  function useFakeTimersAndCaptureErrors() {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    return vi.spyOn(console, 'error').mockImplementation(() => {})
+  }
+
+  /** 推进假时钟并等 React 状态落地:重试间隔 1s / 3s,每次推进后下一次 listen 尝试同步发生 */
+  async function advance(ms: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  it('「面板已显示」注册 3 次都失败:重试耗尽后顶栏出现提示,console.error 有记录,之后不再重试', async () => {
+    statusMock.failTimes['window://shown'] = 3
+    const errorSpy = useFakeTimersAndCaptureErrors()
+    try {
+      await renderLoadedPanel()
+      // 第 1 次注册已在挂载时发生并失败
+      expect(statusMock.callCounts['window://shown']).toBe(1)
+
+      await advance(1000)
+      expect(statusMock.callCounts['window://shown']).toBe(2)
+      await advance(3000)
+      expect(statusMock.callCounts['window://shown']).toBe(3)
+
+      const statusEl = await screen.findByRole('status')
+      expect(statusEl.textContent).toBe(EVENTS_FAILED_LABEL)
+      expect(errorSpy).toHaveBeenCalledWith(
+        '[useTauriEvent] 注册 window://shown 监听失败(已重试):',
+        expect.any(Error),
+      )
+
+      // 再推进 60 秒:重试已耗尽,listen 不再被调
+      await advance(60_000)
+      expect(statusMock.callCounts['window://shown']).toBe(3)
+    } finally {
+      vi.useRealTimers()
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('「面板已显示」第 1 次失败第 2 次成功:没有提示,事件到达后选中照常复位', async () => {
+    statusMock.failTimes['window://shown'] = 1
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await renderLoadedPanel()
+      await advance(1000)
+      // 第 2 次注册成功:没有失败提示
+      expect(statusMock.callCounts['window://shown']).toBe(2)
+      expect(screen.queryByRole('status')).toBeNull()
+
+      // 事件照常送达:先把选中挪到第 1 条,收到「面板已显示」后回落到第 0 条(复位)
+      expect(selectedRowIndex()).toBe(0)
+      fireEvent.keyDown(window, { key: 'ArrowDown' })
+      expect(selectedRowIndex()).toBe(1)
+      act(() => {
+        emitTauriEvent('window://shown', null)
+      })
+      expect(selectedRowIndex()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('「有新内容」注册 3 次都失败:出现提示,初次加载的条目还在', async () => {
+    statusMock.failTimes['clipboard://added'] = 3
+    const errorSpy = useFakeTimersAndCaptureErrors()
+    try {
+      await renderLoadedPanel()
+      await advance(1000)
+      await advance(3000)
+
+      expect(await screen.findByRole('status')).toHaveTextContent(EVENTS_FAILED_LABEL)
+      // 列表照常可用:初次加载的三条还在(用 title 查列表行,避开右侧预览区同名的全文段落)
+      expect(screen.getByTitle('第一条')).toBeInTheDocument()
+      expect(screen.getByTitle('第二条')).toBeInTheDocument()
+      expect(screen.getByTitle('第三条')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('事件监听失败提示不是按钮(不可点)', async () => {
+    statusMock.failTimes['window://shown'] = 3
+    const errorSpy = useFakeTimersAndCaptureErrors()
+    try {
+      await renderLoadedPanel()
+      await advance(1000)
+      await advance(3000)
+
+      const statusEl = await screen.findByRole('status')
+      expect(statusEl.textContent).toBe(EVENTS_FAILED_LABEL)
+      // 那行字(及其外层)不在任何 button 里:与快捷键提示(可点直达设置)不同,这块不可点
+      expect(statusEl.closest('button')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+      errorSpy.mockRestore()
+    }
   })
 })

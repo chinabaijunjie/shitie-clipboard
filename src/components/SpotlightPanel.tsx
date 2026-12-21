@@ -15,7 +15,6 @@
  * ItemPreviewPanel,键盘导航边界计算在 nextIndex 纯函数(可单测)。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { listen } from '@tauri-apps/api/event'
 import { Settings, Search, Type, FileText, Image as ImageIcon, Layers, Link2, FileCode } from 'lucide-react'
 
 import { call, fetchShortcutStatus, InvokeError, InvokeErrorCode } from '@core/api'
@@ -24,6 +23,7 @@ import { hideWindow } from '@core/window'
 import { APP_VERSION } from '@core/constants'
 import { cn } from '@lib/utils'
 import { useClipboardItems } from '@hooks/useClipboardItems'
+import { useTauriEvent } from '@hooks/useTauriEvent'
 import { useWatcherStopped } from '@hooks/useWatcherStopped'
 import { useItemFullText } from '@hooks/useItemFullText'
 import { ClipboardList } from '@components/ClipboardList'
@@ -32,8 +32,8 @@ import { ItemPreviewPanel } from '@components/ItemPreviewPanel'
 /** 探活状态(M0 遗留):checking 探活中 / ready 就绪 / timeout 超时 */
 export type ProbeStatus = 'checking' | 'ready' | 'timeout'
 
-/** WP-4b:右上角状态位的呈现种类。stopped = 监听线程已停止(优先于一切探活状态);shortcut = 快捷键没注册成功(仅次于 stopped) */
-export type StatusKind = 'ready' | 'checking' | 'timeout' | 'stopped' | 'shortcut'
+/** WP-4b:右上角状态位的呈现种类。stopped = 监听线程已停止(优先于一切探活状态);shortcut = 快捷键没注册成功(仅次于 stopped);events = 事件监听注册失败(仅次于 stopped、优先于 shortcut) */
+export type StatusKind = 'ready' | 'checking' | 'timeout' | 'stopped' | 'shortcut' | 'events'
 
 /** 状态位的呈现(纯函数 statusIndicator 的返回):kind 决定长相,label 决定文案 */
 export interface StatusIndicator {
@@ -47,11 +47,15 @@ export const WATCHER_STOPPED_LABEL = '监听已停止，请重启应用'
 /** 快捷键没注册成功时的提示文案(界面与测试共用这一份文案) */
 export const SHORTCUT_FAILED_LABEL = '快捷键未生效，可能被其它应用占用；请到设置里更换'
 
+/** 事件监听注册失败(自动重试后仍失败)时的提示文案(界面与测试共用这一份文案) */
+export const EVENTS_FAILED_LABEL = '事件监听失败，请重启应用'
+
 /**
  * 计算右上角状态位的呈现(纯函数,可单测)。
  *
  * - watcherStopped 为真 → stopped(监听已停止),优先于一切探活状态:
  *   应用还活着但复制不再进历史,这比探活结果更需要被看到
+ * - eventsBroken 为真 → events:新复制的内容不会实时出现,用户必须知道
  * - shortcut 为 'failed'(后端报告快捷键没注册成功)→ shortcut,优先于探活结果、仅次于监听已停止:
  *   用户按快捷键面板不出来,这比「后端就绪」更需要被看到
  * - 否则按探活结果:ready「后端就绪」/ checking「连接中…」/ timeout「连接超时」(文案沿用现状)
@@ -60,17 +64,19 @@ export function statusIndicator(
   probe: ProbeStatus,
   watcherStopped: boolean,
   shortcut: 'ok' | 'failed' | 'unknown' = 'unknown',
+  eventsBroken = false,
 ): StatusIndicator {
   if (watcherStopped) {
     return { kind: 'stopped', label: WATCHER_STOPPED_LABEL }
   }
+  if (eventsBroken) return { kind: 'events', label: EVENTS_FAILED_LABEL }
   if (shortcut === 'failed') return { kind: 'shortcut', label: SHORTCUT_FAILED_LABEL }
   if (probe === 'ready') return { kind: 'ready', label: '后端就绪' }
   if (probe === 'checking') return { kind: 'checking', label: '连接中…' }
   return { kind: 'timeout', label: '连接超时' }
 }
 
-/** 右上角状态位(纯展示):五种 kind 的长相各写一支,文案统一取 status.label。 */
+/** 右上角状态位(纯展示):六种 kind 的长相各写一支,文案统一取 status.label。 */
 function StatusIndicatorView({
   status,
   onOpenSettings,
@@ -138,6 +144,26 @@ function StatusIndicatorView({
           </span>
         </button>
       )
+    case 'events':
+      /* 事件监听注册失败 —— 琥珀点 + 一行同色文字(与快捷键提示同一个金色);
+         与快捷键提示的区别:这块只是提示不是按钮,不可点(重启应用才能恢复,设置页解决不了) */
+      return (
+        <>
+          <span
+            className="h-[7px] w-[7px] rounded-full"
+            style={{ backgroundColor: '#e8c87a' }}
+            title={status.label}
+          />
+          <span
+            className="whitespace-nowrap text-[10px]"
+            role="status"
+            style={{ color: '#e8c87a' }}
+            title={status.label}
+          >
+            {status.label}
+          </span>
+        </>
+      )
   }
 }
 
@@ -196,7 +222,7 @@ interface SpotlightPanelProps {
 }
 
 export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
-  const { items, loading, error, total, hasMore, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, moveToFront, togglePin } = useClipboardItems()
+  const { items, loading, error, listenFailed, total, hasMore, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, moveToFront, togglePin } = useClipboardItems()
   // 监听线程是否已停止:应用级状态(useWatcherStopped 模块级闩锁),不随本面板卸载丢失
   const watcherStopped = useWatcherStopped()
   // 选中状态只存「条目 id」(WP-2 体检 I3):列表重排(置顶/回填前置/新条目插入/删除)时,
@@ -206,6 +232,8 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
   // 快捷键注册状态:unknown = 还没读到 / ok = 已注册 / failed = 没注册成功(多半被其它应用占用)
   const [shortcutState, setShortcutState] = useState<'ok' | 'failed' | 'unknown'>('unknown')
   const [actionError, setActionError] = useState<string | null>(null)
+  // 「面板已显示」的订阅重试耗尽后仍失败
+  const [shownListenFailed, setShownListenFailed] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const listScrollRef = useRef<HTMLDivElement>(null)
   const [searchText, setSearchText] = useState('')
@@ -216,8 +244,10 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
   const selectedItem = selectedIndex >= 0 ? (items[selectedIndex] ?? null) : null
   const fullText = useItemFullText(selectedItem)
 
+  // 「面板已显示」或「有新内容」任一订阅重试耗尽
+  const eventsBroken = shownListenFailed || listenFailed
   // 右上角状态位(WP-4b):watcherStopped 优先于一切,快捷键没注册成功次之,详情见 statusIndicator
-  const status = statusIndicator(probe, watcherStopped, shortcutState)
+  const status = statusIndicator(probe, watcherStopped, shortcutState, eventsBroken)
 
   // 列表滚动触底(距底 < 200px)→ 加载下一页
   const handleListScroll = useCallback(() => {
@@ -311,32 +341,16 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
   // macOS 上面板实际显示要晚 PANEL_SHOW_DELAY,事件在发起显示时即发出、先于真实可见到达;
   // 复位只看事件,提前到达无碍(setSearchText 在本就是空串时不重渲染,resetToFullList
   // 自行判断是否在搜索模式,重复呼出也不会多发请求)。
-  useEffect(() => {
-    let disposed = false
-    let unlisten: (() => void) | null = null
-    listen<unknown>(TAURI_EVENTS.WINDOW_SHOWN, () => {
+  // 注册失败会自动重试;重试耗尽仍失败 → 右上角提示(见 eventsBroken)
+  useTauriEvent<unknown>(
+    TAURI_EVENTS.WINDOW_SHOWN,
+    () => {
       setSelectedId(null)
       setSearchText('')
       void resetToFullList()
-    })
-      .then((off) => {
-        // 异步拿到注销函数时组件可能已卸载(StrictMode 双挂载也会先走一次清理):
-        // 已卸载则立即注销,防泄漏
-        if (disposed) {
-          off()
-          return
-        }
-        unlisten = off
-      })
-      .catch((error) => {
-        // 注册失败只记日志不上抛:复位监听坏了不该挡列表加载/回填(照 useWatcherStopped 的纪律)
-        console.error('[SpotlightPanel] 注册 window://shown 监听失败:', error)
-      })
-    return () => {
-      disposed = true
-      unlisten?.()
-    }
-  }, [])
+    },
+    () => setShownListenFailed(true),
+  )
 
   // 回填选中条目(WP-2:按 id 找条目,取不到早退)
   const handleCopyBack = useCallback(
