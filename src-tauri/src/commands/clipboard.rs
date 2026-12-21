@@ -83,15 +83,18 @@ pub fn delete_item_with_conn(
 }
 
 /// 分页搜索(命令层核心逻辑:当前页 + 命中总数)。
+///
+/// `kinds`:类型过滤,与列表 [`list_page_with_conn`] 同一个口径;None 或空 = 不过滤。
 pub fn search_page_with_conn(
     conn: &Connection,
     query: &str,
     limit: i64,
     offset: i64,
     images_dir: &std::path::Path,
+    kinds: Option<&[String]>,
 ) -> Result<ListPage, AppError> {
-    let items = crate::storage::search::search(conn, query, limit, offset, images_dir)?;
-    let total = crate::storage::search::count(conn, query)?;
+    let items = crate::storage::search::search(conn, query, limit, offset, images_dir, kinds)?;
+    let total = crate::storage::search::count(conn, query, kinds)?;
     Ok(ListPage { items, total })
 }
 
@@ -505,20 +508,26 @@ pub fn toggle_pin(
 }
 
 /// 搜索剪贴板历史(分页)。中文/混合查询走 FTS5 + bigram;纯 ASCII 查询走拼音直搜合并(FTS + 三路 LIKE)。
+///
+/// `kinds`:类型过滤(与 list_items 同一个口径;空 Vec 或 None = 不过滤)。
 #[tauri::command]
 pub fn search_items(
     state: State<'_, crate::AppState>,
     query: String,
     limit: Option<i64>,
     offset: Option<i64>,
+    kinds: Option<Vec<String>>,
 ) -> Result<ListPage, AppError> {
     let conn = state.db();
+    // kinds: 空 Vec 或 None = 不过滤
+    let kinds_ref = kinds.filter(|ks| !ks.is_empty());
     search_page_with_conn(
         &conn,
         &query,
         limit.unwrap_or(DEFAULT_LIST_LIMIT),
         offset.unwrap_or(0),
         state.images_dir(),
+        kinds_ref.as_deref(),
     )
 }
 

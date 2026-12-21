@@ -44,7 +44,7 @@ fn search_items_with_conn(
     limit: i64,
     images_dir: &std::path::Path,
 ) -> Result<Vec<ClipboardItem>, AppError> {
-    crate::storage::search::search(conn, query, limit, 0, images_dir)
+    crate::storage::search::search(conn, query, limit, 0, images_dir, None)
 }
 
 fn test_images_dir() -> std::path::PathBuf {
@@ -294,10 +294,10 @@ fn test_images_dir() -> std::path::PathBuf {
     #[test]
     fn search_offset_and_count_pages_disjoint() {
         let conn = db_with_sample_data(); // 第一条/第二条/第三条,单字「条」LIKE 全命中
-        let page0 = search_page_with_conn(&conn, "条", 2, 0, &test_images_dir()).unwrap();
+        let page0 = search_page_with_conn(&conn, "条", 2, 0, &test_images_dir(), None).unwrap();
         assert_eq!(page0.total, 3);
         assert_eq!(page0.items.len(), 2);
-        let page1 = search_page_with_conn(&conn, "条", 2, 2, &test_images_dir()).unwrap();
+        let page1 = search_page_with_conn(&conn, "条", 2, 2, &test_images_dir(), None).unwrap();
         assert_eq!(page1.items.len(), 1);
         let mut page_ids: Vec<i64> = page0.items.iter().chain(&page1.items).map(|i| i.id).collect();
         let mut full_ids: Vec<i64> =
@@ -306,7 +306,7 @@ fn test_images_dir() -> std::path::PathBuf {
         full_ids.sort_unstable();
         assert_eq!(page_ids, full_ids);
         // 多字查询走 FTS,count 口径一致
-        let fts_page = search_page_with_conn(&conn, "第二", 10, 0, &test_images_dir()).unwrap();
+        let fts_page = search_page_with_conn(&conn, "第二", 10, 0, &test_images_dir(), None).unwrap();
         assert_eq!(fts_page.total, 1);
         assert_eq!(fts_page.items.len(), 1);
     }
@@ -737,3 +737,8 @@ fn test_images_dir() -> std::path::PathBuf {
     /// 用例本体在 clipboard_copyback_tests.rs;挂成子模块以复用上面的私有助手。
     #[path = "clipboard_copyback_tests.rs"]
     mod copyback;
+
+    /// 搜索类型筛选专项测试(search_items/search_page_with_conn 的 kinds 参数),
+    /// 用例本体在 clipboard_search_tests.rs;挂成子模块以复用上面的私有助手。
+    #[path = "clipboard_search_tests.rs"]
+    mod search_kinds;

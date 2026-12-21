@@ -302,14 +302,21 @@ pub fn get_item(conn: &Connection, id: i64, images_dir: &Path) -> Result<Clipboa
     Ok(item)
 }
 
-/// 构建类型过滤的 WHERE 子句(列表与计数共用,防口径漂移)。
+/// 构建类型过滤的 WHERE 子句(列表与搜索共用,防口径漂移)。
 ///
 /// `kinds`:普通值匹配 content_kind(且要求无子类型),`subtype:xxx` 匹配 content_subtype,
 /// 各条件 OR 组合。空/None 返回 ("1=1", 空参数)。
-fn kind_where(kinds: Option<&[String]>) -> (String, Vec<rusqlite::types::Value>) {
+/// `col_prefix`:列名前缀(空串 = 无前缀;带 JOIN 别名的语句传别名如 `"i."`)。
+/// 产出的占位符不编号(`?`),调用方用 `params_from_iter` 按位置传参(照 [`list`] 的写法)。
+pub(crate) fn kind_where(
+    kinds: Option<&[String]>,
+    col_prefix: &str,
+) -> (String, Vec<rusqlite::types::Value>) {
     let Some(ks) = kinds.filter(|ks| !ks.is_empty()) else {
         return ("1=1".to_string(), Vec::new());
     };
+    let kind_col = format!("{col_prefix}content_kind");
+    let subtype_col = format!("{col_prefix}content_subtype");
     let kind_filters: Vec<&String> = ks.iter().filter(|k| !k.starts_with("subtype:")).collect();
     let subtype_filters: Vec<String> = ks.iter()
         .filter_map(|k| k.strip_prefix("subtype:").map(|s| s.to_string()))
@@ -321,14 +328,14 @@ fn kind_where(kinds: Option<&[String]>) -> (String, Vec<rusqlite::types::Value>)
     if !kind_filters.is_empty() {
         let placeholders = (0..kind_filters.len()).map(|_| "?").collect::<Vec<_>>().join(", ");
         // 排除有子类型的记录(link/markdown 有独立筛选条件)
-        clauses.push(format!("(content_kind IN ({placeholders}) AND content_subtype IS NULL)"));
+        clauses.push(format!("({kind_col} IN ({placeholders}) AND {subtype_col} IS NULL)"));
         for k in &kind_filters {
             param_values.push(rusqlite::types::Value::Text((**k).clone()));
         }
     }
     if !subtype_filters.is_empty() {
         let placeholders = (0..subtype_filters.len()).map(|_| "?").collect::<Vec<_>>().join(", ");
-        clauses.push(format!("content_subtype IN ({placeholders})"));
+        clauses.push(format!("{subtype_col} IN ({placeholders})"));
         for s in &subtype_filters {
             param_values.push(rusqlite::types::Value::Text(s.clone()));
         }
@@ -348,7 +355,7 @@ pub fn list(
     images_dir: &Path,
     kinds: Option<&[String]>,
 ) -> Result<Vec<ClipboardItem>, AppError> {
-    let (where_clause, mut param_values) = kind_where(kinds);
+    let (where_clause, mut param_values) = kind_where(kinds, "");
     let sql = format!(
         "SELECT id, first_copied_at, last_copied_at, copy_count, title, content_kind, content_subtype, pinned, pinned_at \
          FROM clipboard_items WHERE {where_clause} \
@@ -377,7 +384,7 @@ pub fn list(
 
 /// 按类型过滤统计总条数(分页 total 用,与 list 的 WHERE 口径一致)。
 pub fn count(conn: &Connection, kinds: Option<&[String]>) -> Result<i64, AppError> {
-    let (where_clause, param_values) = kind_where(kinds);
+    let (where_clause, param_values) = kind_where(kinds, "");
     let sql = format!("SELECT COUNT(*) FROM clipboard_items WHERE {where_clause}");
     let mut stmt = conn
         .prepare(&sql)
