@@ -12,8 +12,8 @@
 //! - get_text() 在无文本格式时报错(文件 URL 场景),必须先 available_formats() 判断
 //! - 读/写任何一步失败都只 log,不 panic(watcher 崩了监听就断了)
 //!
-//! M2:多格式捕获。on_clipboard_change 流程:
-//! 1. consume_self_write(防反馈循环,M1 机制保留)
+//! 多格式捕获。on_clipboard_change 流程:
+//! 1. consume_self_write(防反馈循环)
 //! 2. available_formats → classify_formats(白/黑名单决策)
 //! 3. capture_multi 读多格式 → classify_content_kind
 //! 4. generate_title 按 kind 生成标题
@@ -222,7 +222,7 @@ impl ClipboardHandler for ClipboardChangeHandler {
             return;
         }
 
-        // 4.5 敏感信息过滤(M4):读设置决定是否启用,检测纯文本是否含已知敏感模式
+        // 4.5 敏感信息过滤:读设置决定是否启用,检测纯文本是否含已知敏感模式
         let state = self.app.try_state::<crate::AppState>();
         if sensitive_filter_enabled(state.as_deref().map(|s| s.settings())) {
             if let Some(text) = filter::extract_plain_text(&captured.formats) {
@@ -259,7 +259,7 @@ impl ClipboardHandler for ClipboardChangeHandler {
                     log::warn!("[clipboard] emit 前端失败: {e}");
                 }
 
-                // M3:自动清理(保留天数 + 容量上限 + 条数上限)
+                // 自动清理(保留天数 + 容量上限 + 条数上限)
                 // 每次成功写入后触发,从 AppState 读设置决定是否清理
                 if let Some(state) = self.app.try_state::<crate::AppState>() {
                     let (retention_days, max_storage_mb, max_items) =

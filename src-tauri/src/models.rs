@@ -1,12 +1,12 @@
 //! 业务数据模型 — 与前端 serde 序列化输出对齐
 //!
-//! M1:ClipboardItem(剪贴板历史条目)。仅暴露给前端的字段(M1 不返回 formats 数组,
+//! ClipboardItem(剪贴板历史条目)。仅暴露给前端的字段(不返回 formats 数组,
 //! 只有 text,在 copy_back 时直接从 DB 读)。
 //!
 //! 数据库 schema 见 storage/mod.rs。本类型是「列表展示用」的精简视图,
 //! 不直接映射整张表(formats 走独立的 storage 层读写)。
 
-// M1 阶段 A:存储层先建,阶段 B(watcher)/C(command)接线前公开 API 暂未使用。
+// 存储层先建,watcher / command 接线前公开 API 暂未使用。
 // 阶段 B/C 接线后移除此 allow。
 #![allow(dead_code)]
 
@@ -62,7 +62,7 @@ impl ContentKind {
 /// 剪贴板历史条目(列表展示视图,与前端 ClipboardItem 接口镜像)。
 ///
 /// 对应 `clipboard_items` 表的元数据列,不含 formats 内容。
-/// formats 在 copy_back / M2 富文本场景下由 storage 层单独读写。
+/// formats 在 copy_back / 富文本场景下由 storage 层单独读写。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardItem {
@@ -105,7 +105,7 @@ pub struct ClipboardItem {
 /// 标题(列表预览)的最大字符数。
 ///
 /// 参考 Maccy 的截断策略:长文本只存前 N 字符做预览,
-/// 完整内容在 formats 表(M1 的 data_blob 列)。
+/// 完整内容在 formats 表(data_blob 列)。
 pub const TITLE_MAX_CHARS: usize = 1000;
 
 /// 把完整文本截断成标题(预览用)。

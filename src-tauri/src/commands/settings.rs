@@ -1,6 +1,6 @@
 //! 设置 command — 暴露给前端 invoke 的设置读写接口
 //!
-//! M3 新增。两层结构(与 clipboard.rs 一致):
+//! 两层结构(与 clipboard.rs 一致):
 //! - 核心逻辑(接 AppHandle/State):可测
 //! - command 包装(接 State):薄转发
 //!

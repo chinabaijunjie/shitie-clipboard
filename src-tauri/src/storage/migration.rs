@@ -1,12 +1,12 @@
 //! Schema migration — 手写版本号管理(`PRAGMA user_version`)
 //!
-//! M0/M1 用 `CREATE TABLE IF NOT EXISTS`(幂等),无需版本号。
-//! M2 起 schema 需要结构性变更(`ALTER TABLE ADD COLUMN` 不幂等),
+//! 初始 schema 用 `CREATE TABLE IF NOT EXISTS`(幂等),无需版本号;
+//! schema 需要结构性变更(`ALTER TABLE ADD COLUMN` 不幂等)后,
 //! 改用手写版本号:每次启动查 `user_version`,未达 CURRENT 才跑增量迁移。
 //!
 //! 版本历史:
-//! - 0:初始(M0/M1 schema:items + formats 两表,IF NOT EXISTS 建表)
-//! - 2:M2 — 加 search_text 列 + FTS5 外部内容表 + 三触发器 + idx_formats_file_path + 存量回填
+//! - 0:初始(items + formats 两表,IF NOT EXISTS 建表)
+//! - 2:加 search_text 列 + FTS5 外部内容表 + 三触发器 + idx_formats_file_path + 存量回填
 //! - 3:内容子类型 — 加 content_subtype 列 + 存量回填(link/markdown 识别)
 //! - 4:置顶 — 加 pinned + pinned_at 列(置顶项排最前 + 豁免自动清理)
 //! - 5:拼音直搜 — 加 pinyin_full/pinyin_initials 列 + 按 title 回填存量行
@@ -73,7 +73,7 @@ fn read_version(conn: &Connection) -> Result<i64, AppError> {
         .map_err(|e| AppError::internal(format!("读 user_version 失败: {e}")))
 }
 
-/// 迁移到 v2:M2 schema 变更。
+/// 迁移到 v2:schema 变更。
 ///
 /// - 加 `clipboard_items.search_text` 列(存 bigram 预处理后的全文,供 FTS 索引)
 /// - 建 FTS5 外部内容表 + 三触发器(指向 items,content_rowid=id)
@@ -119,7 +119,7 @@ fn migrate_to_v2_inner(conn: &Connection) -> Result<(), AppError> {
     )
     .map_err(|e| AppError::internal(format!("ALTER TABLE 加 search_text 失败: {e}")))?;
 
-    // 2. 存量回填:M1 库里已有纯文本数据,给它们的 search_text 赋值。
+    // 2. 存量回填:库里已有的纯文本数据,给它们的 search_text 赋值。
     //    ⚠️ 必须在建 FTS 触发器之前回填:回填是 UPDATE,若触发器已存在会触发 au(对尚不存在的
     //    FTS 行发 delete)→ "database disk image is malformed"。先回填再建 FTS。
     backfill_search_text(conn)?;
@@ -146,7 +146,7 @@ fn migrate_to_v2_inner(conn: &Connection) -> Result<(), AppError> {
 
 /// 存量回填:给已有 items 的 search_text 赋值。
 ///
-/// M1 的数据文本在 formats 表(uti=public.utf8-plain-text 的 data_blob)。
+/// 存量数据的文本在 formats 表(uti=public.utf8-plain-text 的 data_blob)。
 /// 读出来 → bigram 预处理 → 写回 items.search_text。
 fn backfill_search_text(conn: &Connection) -> Result<(), AppError> {
     use rusqlite::params;
@@ -174,7 +174,7 @@ fn backfill_search_text(conn: &Connection) -> Result<(), AppError> {
                 let text = String::from_utf8(bytes).unwrap_or_default();
                 bigram_cjk(&text)
             }
-            None => String::new(), // 无 text 行(理论上 M1 不会,但容错)
+            None => String::new(), // 无 text 行(理论上不会,但容错)
         };
         conn.execute(
             "UPDATE clipboard_items SET search_text = ?1 WHERE id = ?2",
@@ -555,9 +555,9 @@ mod tests {
 
     #[test]
     fn migrate_v1_to_v2_backfills_search_text() {
-        // 模拟 M1 老库:init_db_v1 建 M1 schema + 插入纯文本数据(无 search_text)→ migrate
+        // 模拟老库:init_db_v1 建旧 schema + 插入纯文本数据(无 search_text)→ migrate
         let conn = init_db_in_memory_v1().expect("init v1 失败");
-        // 插一条 M1 数据(直接走 M1 的 insert 逻辑会触发 search_text,这里手动模拟 M1 数据)
+        // 插一条存量数据(直接走 insert 逻辑会触发 search_text,这里手动模拟旧数据)
         conn.execute(
             "INSERT INTO clipboard_items (first_copied_at, last_copied_at, title, content_kind) \
              VALUES (1000, 1000, '你好世界', 'text')",

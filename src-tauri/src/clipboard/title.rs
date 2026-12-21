@@ -118,7 +118,7 @@ fn file_url_to_basename(url: &str) -> String {
     }
 }
 
-/// 简单 URL 解码(只处理 %XX)。完整解码需 url crate,M2 标题场景够用。
+/// 简单 URL 解码(只处理 %XX)。完整解码需 url crate,标题场景够用。
 fn url_decode_basic(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -153,7 +153,7 @@ fn find_text(formats: &[CapturedFormat], uti: &str) -> Option<String> {
 /// RTF 格式:`{\rtf1\ansi{\b粗体}普通文本}`
 /// 提取:粗体普通文本(剥离 \xxx 控制词和 {} 结构)
 ///
-/// 这是最简实现(不引 rtf crate)。M2 标题只需可读预览,精度够用。
+/// 这是最简实现(不引 rtf crate)。标题只需可读预览,精度够用。
 /// 预览面板的 `get_item_text` 命令复用此函数做 rich 回退提取。
 pub fn extract_text_from_rtf(rtf: &str) -> String {
     let mut out = String::with_capacity(rtf.len());

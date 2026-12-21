@@ -12,8 +12,8 @@
 //! handler 含 rusqlite::Connection(不是 Send),无法跨线程移动。
 //! 所以 watcher + handler 都在监听线程内创建,只把 shutdown channel 发回主线程。
 //!
-//! ⚠️ 平台边界:clipboard-rs 屏蔽平台差异(M1 macOS 轮询 / M3 Windows 原生事件),
-//! 本模块代码平台无关,M3 加 Windows 时此处零改动。
+//! ⚠️ 平台边界:clipboard-rs 屏蔽平台差异(macOS 轮询 / Windows 原生事件),
+//! 本模块代码平台无关,加 Windows 时此处零改动。
 
 pub mod capture;
 pub mod classify;
@@ -117,7 +117,7 @@ impl ClipboardWatcherHandle {
     /// 启动剪贴板监听后台线程。
     ///
     /// `db_path`:数据库文件路径(handler 在 watcher 线程内开独立连接,WAL 模式并发安全)。
-    /// `images_dir`:图片存储根目录(M2 阶段 C 图片捕获存盘用)。
+    /// `images_dir`:图片存储根目录(图片捕获存盘用)。
     /// `self_write_flag`:自身写入标志(与 copy_back 共享;copy_back 置位,handler 消费跳过)。
     ///
     /// 返回的 handle drop 时自动停止监听(通过 WatcherShutdown 的 Drop 语义)。

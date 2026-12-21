@@ -1,6 +1,6 @@
 //! 设置持久化层 — 用户可配置项的读写
 //!
-//! M3 新增。使用 tauri-plugin-store(settings.json in app_data_dir)持久化。
+//! 使用 tauri-plugin-store(settings.json in app_data_dir)持久化。
 //! 与 rusqlite(历史数据)职责分离。
 //!
 //! 配置项(9 项):
@@ -10,7 +10,7 @@
 //! - retention_days:保留天数,0=不限(默认 0)
 //! - max_storage_mb:容量上限 MB,0=不限(默认 0)
 //! - hide_on_blur:失焦自动隐藏(默认 true)
-//! - enable_sensitive_filter:敏感内容过滤(默认 true,M4 新增)
+//! - enable_sensitive_filter:敏感内容过滤(默认 true)
 //! - theme:界面配色主题(默认 "dark",多主题切换新增)
 //! - window_opacity:窗口背景不透明度百分比(默认 85,15=较透/100=完全不透明)
 //!

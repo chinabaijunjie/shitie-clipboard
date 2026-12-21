@@ -3,7 +3,7 @@
 //! 架构:纯 Rust 单进程(Tauri 既是壳也是后端),无 Python sidecar / 无 HTTP。
 //!
 //! 职责:
-//! - 注册 Tauri commands 暴露给前端 invoke(M0 ping,M1 起加剪贴板业务)
+//! - 注册 Tauri commands 暴露给前端 invoke
 //! - 管理 AppState(DB 连接 + 剪贴板监听句柄等共享资源)
 //! - 应用级生命周期(目前 watcher shutdown 靠 AppState drop 自动清理)
 //!
@@ -39,7 +39,7 @@ use tauri::{Manager, Window};
 ///
 /// 用户主动退出标志(托盘菜单「退出拾贴」置 true)。
 ///
-/// `app.exit(0)` 会触发 `RunEvent::ExitRequested`,而 M3 的常驻逻辑会 `prevent_exit()` 拦截。
+/// `app.exit(0)` 会触发 `RunEvent::ExitRequested`,而常驻逻辑会 `prevent_exit()` 拦截。
 /// 用此标志区分:用户主动退出(放行)vs 窗口关闭触发的退出请求(拦截常驻)。
 static USER_REQUESTED_EXIT: AtomicBool = AtomicBool::new(false);
 
@@ -60,7 +60,7 @@ pub struct AppState {
     self_write_flag: Arc<AtomicBool>,
     /// 图片存储根目录(<app_data_dir>/images/)。copy_back/delete 图片时用。
     images_dir: std::path::PathBuf,
-    /// 用户设置(M3:快捷键/自启/历史上限/保留天数/容量上限/失焦隐藏)。
+    /// 用户设置(快捷键/自启/历史上限/保留天数/容量上限/失焦隐藏)。
     /// Mutex 因 update_settings 写 / get_settings / window_event 读 并发。
     settings: Mutex<settings::Settings>,
     /// 全局快捷键注册失败的原因(None = 注册成功)。启动时写入,改快捷键时更新;
@@ -72,7 +72,7 @@ impl AppState {
     /// 获取 db 连接的锁(command handler 用)。
     ///
     /// ⚠️ 短时持有:command 跑在 tokio 线程,持锁期间会阻塞其他 command。
-    /// M1 命令都是毫秒级查询,可接受。
+    /// 命令都是毫秒级查询,可接受。
     pub fn db(&self) -> std::sync::MutexGuard<'_, rusqlite::Connection> {
         self.db
             .lock()
@@ -161,7 +161,7 @@ pub fn run() {
             // 日志插件:常驻工具排障必备。
             // macOS:~/Library/Logs/{bundleId}/
             // Windows:{FOLDERID_LocalAppData}/{bundleId}/logs/  (即 AppData\Local\...\logs\)
-            // Info 级:M1 起剪贴板捕获需要 info 日志观测(每次复制打一条);仍过滤 verbose。
+            // Info 级:剪贴板捕获需要 info 日志观测(每次复制打一条);仍过滤 verbose。
             app.handle().plugin(
                 tauri_plugin_log::Builder::default()
                     .level(log::LevelFilter::Info)
@@ -178,7 +178,7 @@ pub fn run() {
                 log::warn!("[startup] 单实例锁初始化失败,本次启动无多开保护: {e}");
             }
 
-            // M3:Store 插件(设置持久化,settings.json in app_data_dir)
+            // Store 插件(设置持久化,settings.json in app_data_dir)
             app.handle().plugin(tauri_plugin_store::Builder::default().build())?;
 
             // macOS:tauri-nspanel plugin 注册(⚠️ 时序红线:必须在 setup_panel/to_panel 之前)。
@@ -186,14 +186,14 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             macos_panel::register_plugin(app.handle());
 
-            // M3:读取用户设置(首次启动写默认值)
+            // 读取用户设置(首次启动写默认值)
             let user_settings = settings::load_settings(app.handle())
                 .unwrap_or_else(|e| {
                     log::warn!("[settings] 加载设置失败,使用默认值: {}", e.message);
                     settings::Settings::default()
                 });
 
-            // M3:全局快捷键插件 + toggle 窗口 handler
+            // 全局快捷键插件 + toggle 窗口 handler
             // ⚠️ Tauri 2:register() 不再接 handler,handler 在 plugin Builder 的 with_handler 传入
             // 启动时全局快捷键的注册结果(None = 成功)。桌面平台才会注册,其它平台保持 None
             #[allow(unused_mut)]
@@ -223,7 +223,7 @@ pub fn run() {
                 }
             }
 
-            // M3:系统托盘(常驻 + 左键 toggle / 右键菜单)
+            // 系统托盘(常驻 + 左键 toggle / 右键菜单)
             #[cfg(desktop)]
             {
                 use tauri::menu::{Menu, MenuItem};
@@ -260,7 +260,7 @@ pub fn run() {
                     .build(app)?;
             }
 
-            // M3:开机自启插件(LaunchAgent,无权限弹窗)
+            // 开机自启插件(LaunchAgent,无权限弹窗)
             // 不在 setup 里强制 enable —— 自启状态由用户在设置面板驱动
             // ⚠️ 仅 release 构建注册:autostart 记录的是「当前可执行文件路径」,
             //    dev 构建即 target/debug 调试产物——若在 tauri dev 下开启自启,
@@ -284,7 +284,7 @@ pub fn run() {
                 .expect("创建 app_data_dir 失败");
             let db_path = data_dir.join("clipboard.db");
 
-            // 图片存储目录:app_data_dir/images/(M2 阶段 C)
+            // 图片存储目录:app_data_dir/images/
             let images_dir = data_dir.join("images");
             std::fs::create_dir_all(&images_dir)
                 .expect("创建 images_dir 失败");
@@ -321,7 +321,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             macos_panel::setup_panel(app.handle());
 
-            // M3:根据 launch_visible 设置决定是否显示窗口
+            // 根据 launch_visible 设置决定是否显示窗口
             // (tauri.conf.json visible:false,由代码控制显示时机)
             let launch_visible = app
                 .try_state::<AppState>()
@@ -356,14 +356,14 @@ pub fn run() {
             hide_window,
             get_shortcut_status,
         ])
-        // M3:窗口事件 — 失焦隐藏 + close 拦截转 hide
+        // 窗口事件 — 失焦隐藏 + close 拦截转 hide
         .on_window_event(|window, event| {
             window_control::handle_window_event(event, window.app_handle());
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app_handle, event| {
-            // M3:拦截退出请求 → 保持进程常驻(末窗口关闭不应退出 app)
+            // 拦截退出请求 → 保持进程常驻(末窗口关闭不应退出 app)
             // 但用户从托盘菜单「退出拾贴」时放行(USER_REQUESTED_EXIT 标志位)
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
                 if USER_REQUESTED_EXIT.load(Ordering::SeqCst) {

@@ -43,7 +43,7 @@ fn effective_list_limit(settings: &Mutex<Settings>, limit: Option<i64>) -> Resul
     Ok(if max > 0 { max } else { DEFAULT_LIST_LIMIT })
 }
 
-/// 更新指定条目的 last_copied_at 为当前时间(M3:回填后移到最前)。
+/// 更新指定条目的 last_copied_at 为当前时间(回填后移到最前)。
 ///
 /// ⚠️ 不加 copy_count:copy_count 反映「被复制次数」,回填不是新复制。
 fn update_last_copied_at(conn: &Connection, id: i64) -> Result<(), AppError> {
@@ -101,7 +101,7 @@ pub fn search_page_with_conn(
 /// 在格式行中找指定 UTI 的 blob,按 UTF-8(lossy)解码为文本。
 ///
 /// lossy 而非 strict:预览是尽力展示,坏字节替换 U+FFFD 优于整段报错
-/// (与 M2 rich/html 捕获时的 lossy 策略一致)。
+/// (与 rich/html 捕获时的 lossy 策略一致)。
 fn find_blob_text(formats: &[items::FormatRow], want_uti: &str) -> Option<String> {
     formats
         .iter()
@@ -168,7 +168,7 @@ pub struct PreparedCopyBack {
 /// 正文缺失(NULL 或长度 0)的格式一律告警 + 跳过,不回填空内容(空内容贴出去是空白,
 /// 界面却按成功处理);所有格式都被跳过时按条目内容不可用报错,提示删除该条后重新复制。
 ///
-/// M2 多格式回填:把该 item 所有存下来的格式都写回(保留 Word 富文本格式等)。
+/// 多格式回填:把该 item 所有存下来的格式都写回(保留 Word 富文本格式等)。
 pub fn prepare_copy_back(
     conn: &Connection,
     id: i64,
@@ -407,7 +407,7 @@ fn plain_text_content(id: i64, uti: &str, blob: &Option<Vec<u8>>) -> Option<Clip
 /// 富文本 / HTML 共用的尽力解码:blob 按 UTF-8 lossy 解码,NULL 按空串。
 ///
 /// lossy 而非 strict:预览/回填是尽力展示,坏字节替换 U+FFFD 优于整段报错
-/// (与 M2 rich/html 捕获时的 lossy 策略一致)。
+/// (与 rich/html 捕获时的 lossy 策略一致)。
 fn lossy_text(blob: &Option<Vec<u8>>) -> String {
     String::from_utf8_lossy(blob.as_deref().unwrap_or(&[])).into_owned()
 }

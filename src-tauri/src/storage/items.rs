@@ -1,14 +1,14 @@
 //! items 表 CRUD — 剪贴板历史条目的增删查
 //!
-//! M1 只处理纯文本(uti='public.utf8-plain-text')。每次复制:
+//! 单文本入口只处理纯文本(uti='public.utf8-plain-text')。每次复制:
 //! - 去重:formats 表里已有相同文本 → UPDATE items(last_copied_at + copy_count)
 //! - 新增:INSERT items + INSERT formats(一行 text)
 //!
-//! M2 扩展:`insert_or_update_multi` 支持一次写入多格式(RTF/HTML/图片等),
-//! content_kind 分类,并写 search_text(FTS 索引用)。M1 的单文本入口保留(handler 仍在用)。
+//! `insert_or_update_multi` 支持一次写入多格式(RTF/HTML/图片等),
+//! content_kind 分类,并写 search_text(FTS 索引用)。单文本入口保留(handler 仍在用)。
 //!
-//! 去重用 data_blob 内容比对(M1 数据量小,全表扫可接受;hash 索引优化经 M4 评估后
-//! 决定不做——万条内无感,见 wiki/dev/m4-research.md §3.3 G3)。
+//! 去重用 data_blob 内容比对(数据量小,全表扫可接受;hash 索引优化经评估后
+//! 决定不做——万条内无感)。
 
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
@@ -25,7 +25,7 @@ pub const UTI_PLAIN_TEXT: &str = "public.utf8-plain-text";
 
 /// 一个格式的写入数据(uti + 字节内容)。
 ///
-/// M2 多格式捕获时,一次复制会产生多个 FormatInput(text/rtf/html/image...),
+/// 多格式捕获时,一次复制会产生多个 FormatInput(text/rtf/html/image...),
 /// 统一用这个结构传给 `insert_or_update_multi`。
 /// 图片格式的 data 为空(图片走文件系统,data 在 file_path,见 image_store)。
 #[derive(Debug, Clone)]
@@ -39,7 +39,7 @@ pub struct FormatInput<'a> {
 
 /// 插入或更新剪贴板条目(去重,纯文本入口)。
 ///
-/// M1 单文本入口,生产路径已改走 `insert_or_update_multi`(handler 用 multi)。
+/// 单文本入口,生产路径走 `insert_or_update_multi`(handler 用 multi)。
 /// 保留供测试/向后兼容。
 #[allow(dead_code)]
 ///
@@ -149,7 +149,7 @@ pub fn dedup_key<'a>(formats: &'a [FormatInput<'_>]) -> Option<DedupKey<'a>> {
     None
 }
 
-/// 插入或更新剪贴板条目(多格式入口,M2 捕获层用)。
+/// 插入或更新剪贴板条目(多格式入口,捕获层用)。
 ///
 /// 与 `insert_or_update`(单文本)的区别:
 /// - 支持一次写多个 formats(RTF/HTML/text/image/file-url 等)
@@ -163,7 +163,7 @@ pub fn dedup_key<'a>(formats: &'a [FormatInput<'_>]) -> Option<DedupKey<'a>> {
 /// - 都没有 → 不去重
 ///
 /// 命中去重时,formats 表会整体替换(DELETE 旧行 + INSERT 新行),确保最新格式生效
-/// (M4 G1 修复:A(带RTF)→B→A(纯文本) 后不再残留旧 RTF)。
+/// (A(带RTF)→B→A(纯文本) 后不再残留旧 RTF)。
 ///
 /// 返回最终的 ClipboardItem。
 pub fn insert_or_update_multi(
@@ -222,7 +222,7 @@ pub fn insert_or_update_multi(
         None => None,
     };
 
-    // 整个写入包进事务:命中替换 formats 或新增都需原子性(M4 G1)
+    // 整个写入包进事务:命中替换 formats 或新增都需原子性
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| AppError::internal(format!("开启写入事务失败: {e}")))?;
@@ -395,7 +395,7 @@ pub fn count(conn: &Connection, kinds: Option<&[String]>) -> Result<i64, AppErro
 
 /// 读某条的纯文本内容。
 ///
-/// M1 的 copy_back 用此读纯文本;M2 copy_back 改用 `get_formats` 读多格式。
+/// copy_back 读纯文本用此;多格式用 `get_formats` 读。
 /// 保留供测试/向后兼容。
 #[allow(dead_code)]
 pub fn get_text(conn: &Connection, id: i64) -> Result<String, AppError> {
@@ -422,7 +422,7 @@ pub fn get_text(conn: &Connection, id: i64) -> Result<String, AppError> {
 /// `file_path` 为 [`RelPath`]:图片格式的磁盘相对路径;文本类格式为 None。
 pub type FormatRow = (String, Option<Vec<u8>>, Option<RelPath>);
 
-/// 读某条的所有格式行(给 M2 多格式回填用)。
+/// 读某条的所有格式行(给多格式回填用)。
 ///
 /// 返回每个格式的 (uti, data_blob, file_path)。
 /// file_path 从 DB 读出的裸 String 包装成 [`RelPath`]。
@@ -453,7 +453,7 @@ pub fn get_formats(conn: &Connection, id: i64) -> Result<Vec<FormatRow>, AppErro
 
 /// 删除某条(ON DELETE CASCADE 自动清 formats)。
 ///
-/// M2 图片场景:删 DB 行前,对该 item 的图片格式做引用计数删除
+/// 图片场景:删 DB 行前,对该 item 的图片格式做引用计数删除
 /// (引用数 == 1 时删磁盘原图 + 缩略图)。`images_dir` 为图片根目录。
 pub fn delete(conn: &Connection, id: i64, images_dir: &Path) -> Result<(), AppError> {
     // 第一道:置顶条目不允许删除。必须在删磁盘图片/删 DB 行之前拦下,
@@ -668,7 +668,7 @@ fn format_row_size(images_dir: &Path, fmt: &FormatInput<'_>) -> i64 {
     }
 }
 
-/// 向 clipboard_formats 表插入多行(M4 抽出,供 insert_or_update_multi 复用)。
+/// 向 clipboard_formats 表插入多行(供 insert_or_update_multi 复用)。
 ///
 /// size 口径见 `format_row_size`(文本按内容长度,图片按磁盘文件大小)。
 /// 返回 Result:任一 INSERT 失败即返回错误,调用方据此回滚事务。
@@ -1079,7 +1079,7 @@ mod tests {
         assert_eq!(list[1].title, "A", "先置顶的 A 应排第二");
     }
 
-    // ===== M2 多格式写入测试 =====
+    // ===== 多格式写入测试 =====
 
     #[test]
     fn insert_multi_writes_all_formats() {
@@ -1373,7 +1373,7 @@ mod tests {
 
     #[test]
     fn single_text_insert_indexes_fts() {
-        // M1 单文本入口(insert_or_update)也应写 search_text + 索引 FTS
+        // 单文本入口(insert_or_update)也应写 search_text + 索引 FTS
         let conn = db();
         let item = insert_or_update(&conn, "搜索测试文本", &test_images_dir()).unwrap();
 

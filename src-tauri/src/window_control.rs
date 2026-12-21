@@ -1,6 +1,6 @@
 //! 窗口控制 — show / hide / toggle 主窗口
 //!
-//! M3 新增。核心职责:
+//! 核心职责:
 //! - `toggle_window`:全局快捷键 / 托盘左键 → 根据可见性 show+focus / hide
 //! - `hide_main_window`:统一 hide 入口(带 SUPPRESS_BLUR_HIDE guard 防 Focused(false) 连锁)
 //! - `show_main_window`:show + focus + 清 guard;仅「不可见 → 可见」转变时发

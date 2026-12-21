@@ -1,6 +1,6 @@
 //! 自动清理 — 保留天数 + 容量上限 + 条数上限
 //!
-//! M3 新增。在 watcher 每次成功写入后触发。
+//! 在 watcher 每次成功写入后触发。
 //!
 //! 策略:
 //! - retention_days > 0:删除 last_copied_at < (now - days*86400000) 的条目

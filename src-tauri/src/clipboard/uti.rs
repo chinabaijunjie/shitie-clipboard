@@ -97,7 +97,7 @@ pub const PRIVACY_SKIP_UTIS: &[&str] = &[
 
 /// 噪音 UTI:不存不报错。主要是应用内部元数据,每次复制内容会变(破坏去重)。
 ///
-/// 注:M2 白名单策略下这些大多天然被排除(不在白名单),此列表用于显式记录 + 防御。
+/// 注:白名单策略下这些大多天然被排除(不在白名单),此列表用于显式记录 + 防御。
 pub const NOISE_UTIS: &[&str] = &[
     "com.apple.linkpresentation.metadata",
     "com.apple.WebKit.custom-pasteboard-data",

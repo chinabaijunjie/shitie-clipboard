@@ -3,7 +3,6 @@
 //! 主窗口在 setup 阶段从 NSWindow（tao 默认）转成 NSPanel 子类，
 //! 获得 nonactivatingPanel + canBecomeKeyWindow 能力，能悬浮在全屏应用之上。
 //!
-//! 选型调研见 wiki/dev/fullscreen-research.md。
 //! 参考实现:EcoPaste(7283 star 同类剪贴板)src-tauri/src/window/macos.rs。
 //!
 //! 模块化(§1.21):本模块只管 NSPanel 转换/配置/show/hide,
