@@ -52,7 +52,8 @@ function buildPatternKeyDisplay(): Record<string, string> {
   return table
 }
 
-/** 逐条键名 → 显示(键为大写存储写法,与后端 parse_key 认的写法一致) */
+/** 逐条键名 → 显示(键为大写存储写法,与后端 parse_key 认的写法一致)。
+ *  媒体 / 音量键不收录——表里查不到时整条快捷键原样返回。 */
 const NAMED_KEY_DISPLAY: Record<string, string> = {
   SPACE: 'Space',
   ENTER: 'Enter',

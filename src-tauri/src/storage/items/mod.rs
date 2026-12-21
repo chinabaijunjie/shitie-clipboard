@@ -11,7 +11,7 @@
 //! 决定不做——万条内无感)。
 //!
 //! 按主题分成子模块:write(写入)/ query(查询)/ delete(删除)/ pin(置顶)/ stats(统计)。
-//! 对外路径不变,仍是 `crate::storage::items::…`(下方统一重导出)。
+//! 对外路径仍是 `crate::storage::items::…`(下方统一重导出)。
 
 /// 当前 unix epoch 毫秒。
 pub(crate) fn now_epoch_ms() -> i64 {
@@ -30,8 +30,9 @@ mod stats;
 
 pub use write::{FormatInput, insert_or_update_multi, UTI_PLAIN_TEXT};
 pub use query::{count, FormatRow, get_formats, get_item, list};
-// insert_or_update / get_text / dedup_key / DedupKey 只有测试在用,只在测试构建下导出;
-// 非测试构建下 insert_or_update / get_text 无引用,由定义上的 #[allow(dead_code)] 兜住。
+// 这四个名字的重导出只有测试在用,所以只在测试构建下导出。
+// insert_or_update / get_text 在非测试构建下没有调用方,由定义上的 #[allow(dead_code)] 兜住;
+// dedup_key / DedupKey 在 write.rs 的写入路径里照常使用,不受这里影响。
 #[cfg(test)]
 pub use write::{dedup_key, DedupKey, insert_or_update};
 #[cfg(test)]

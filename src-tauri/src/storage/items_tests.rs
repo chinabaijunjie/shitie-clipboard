@@ -1,5 +1,5 @@
 // 条目(items)模块的增删查测试。文件与另两份测试一起放在 storage/ 下,
-// 经 `#[path = "items_tests.rs"] mod tests;` 挂载为 items 的子模块,块内 `super` 指向 items。
+// 经 items/mod.rs 里的 `#[path = "../items_tests.rs"] mod tests;` 挂载为 items 的子模块,块内 `super` 指向 items。
 use super::*;
 use crate::storage::init_db_in_memory;
 

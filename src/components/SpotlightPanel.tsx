@@ -3,16 +3,19 @@
  *
  * 窗口形态:无边框 + 透明 + 圆角 + 阴影(tauri.conf.json + index.css)。
  *
- * 职责(容器):
- * - 装配 useClipboardItems(数据)+ ClipboardList(列表)+ ItemPreviewPanel(预览)
+ * 职责(容器,只管编排):
+ * - 装配 useClipboardItems(数据)与 spotlight/ 下的交互 hook,并把它们接起来
  * - 布局:顶/底栏跨全宽,中间左列表(~70%)/ 右预览(30%)
- * - 键盘交互:↑↓ 导航 / ⏎ 回填 / ⌫ 删除
+ * - 键盘交互(分派在 usePanelKeyboard):Esc 两段式 / ↑↓ 导航 / 回车回填 /
+ *   `/` 聚焦搜索 / ⌫ 或 Delete 删除 / P 置顶
  * - 探活:ping 探活(列表加载成功即代表就绪)
  *
  * 探活机制(Tauri v2 setup 时序坑):用 invoke 调通即就绪。
  *
- * 模块化(§1.21):本组件是容器,数据逻辑在 hook,展示在 ClipboardList/
- * ItemPreviewPanel,键盘导航边界计算在 nextIndex 纯函数(可单测)。
+ * 模块化(§1.21):本组件是容器只管编排;面板自己的状态与交互 hook 在 spotlight/use*.ts
+ * (探活 / 快捷键状态 / 操作错误 / 选中 / 搜索 / 动作 / 键盘分派);顶栏 / 类型筛选行 /
+ * 底栏 / 状态位是 spotlight/ 下的纯展示组件;列表与预览在 ClipboardList / ItemPreviewPanel;
+ * 键盘导航的边界计算在 nextIndex 纯函数(可单测)。
  */
 import { useCallback, useRef, useState } from 'react'
 import { Search } from 'lucide-react'
@@ -36,7 +39,7 @@ import { usePanelSearch } from '@components/spotlight/usePanelSearch'
 import { usePanelActions } from '@components/spotlight/usePanelActions'
 import { usePanelKeyboard } from '@components/spotlight/usePanelKeyboard'
 
-// 状态位与键盘的纯逻辑实现在 spotlight/ 下,这里保留原有导出,调用方与测试的 import 路径不变
+// 状态位与键盘的纯逻辑实现在 spotlight/ 下,这里转发导出,调用方与测试的 import 路径不变
 export type { ProbeStatus, StatusKind, StatusIndicator } from '@components/spotlight/status'
 export { WATCHER_STOPPED_LABEL, SHORTCUT_FAILED_LABEL, EVENTS_FAILED_LABEL, statusIndicator } from '@components/spotlight/status'
 export { nextIndex, hasCommandModifier } from '@components/spotlight/keyboard'

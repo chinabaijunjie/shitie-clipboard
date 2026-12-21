@@ -43,7 +43,6 @@ export function usePanelKeyboard(deps: PanelKeyboardDeps): void {
     hidePanel,
     loadMore,
   } = deps
-  // 键盘交互
   useEffect(() => {
     // ↑↓ 移动选中(聚焦/非聚焦分支共用):nextIndex 算新下标 → 存对应条目的 id
     const moveSelection = (direction: -1 | 1) => {
