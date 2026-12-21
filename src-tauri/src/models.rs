@@ -186,6 +186,24 @@ pub struct StorageByKind {
     pub markdown: i64,
 }
 
+/// 全局快捷键的注册状态(序列化给前端;前端镜像:src/core/types/models.ts 的 ShortcutStatusSchema)。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortcutStatus {
+    /// 当前设置里的快捷键是否注册成功
+    pub registered: bool,
+    /// 注册失败的原因(成功为 None)
+    pub error: Option<String>,
+}
+
+impl ShortcutStatus {
+    /// 由「注册错误」构造:None = 已注册;Some(原因) = 未注册。
+    pub fn from_error(error: Option<String>) -> Self {
+        let registered = error.is_none();
+        Self { registered, error }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,5 +265,29 @@ mod tests {
         assert_eq!(serde_json::to_string(&ContentKind::Image).unwrap(), "\"image\"");
         assert_eq!(serde_json::to_string(&ContentKind::File).unwrap(), "\"file\"");
         assert_eq!(serde_json::to_string(&ContentKind::Mixed).unwrap(), "\"mixed\"");
+    }
+
+    // ===== ShortcutStatus(WP-9 契约轮:快捷键注册状态)=====
+
+    #[test]
+    fn shortcut_status_from_none_is_registered() {
+        let status = ShortcutStatus::from_error(None);
+        assert!(status.registered, "无错误 → 已注册");
+        assert_eq!(status.error, None, "无错误 → error 为 None");
+    }
+
+    #[test]
+    fn shortcut_status_from_some_is_unregistered() {
+        let status = ShortcutStatus::from_error(Some("被占用".into()));
+        assert!(!status.registered, "有错误 → 未注册");
+        assert_eq!(status.error, Some("被占用".to_string()), "错误原因应原样保留");
+    }
+
+    #[test]
+    fn shortcut_status_serializes_camel_case_fields() {
+        let status = ShortcutStatus::from_error(Some("x".into()));
+        let json = serde_json::to_string(&status).expect("序列化 ShortcutStatus 应成功");
+        assert!(json.contains("\"registered\""), "JSON 应含 registered 键: {json}");
+        assert!(json.contains("\"error\""), "JSON 应含 error 键: {json}");
     }
 }

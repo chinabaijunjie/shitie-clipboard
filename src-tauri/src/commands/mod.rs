@@ -9,3 +9,4 @@
 pub mod clipboard;
 pub mod ping;
 pub mod settings;
+pub mod shortcut_status;

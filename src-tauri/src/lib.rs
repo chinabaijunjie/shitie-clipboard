@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex};
 use commands::clipboard::{clear_history, copy_back, delete_item, get_item_text, get_storage_stats, list_items, search_items, toggle_pin};
 use commands::ping::ping;
 use commands::settings::{get_settings, update_settings};
+use commands::shortcut_status::get_shortcut_status;
 use tauri::{Manager, Window};
 
 /// 应用全局状态。
@@ -62,6 +63,9 @@ pub struct AppState {
     /// 用户设置(M3:快捷键/自启/历史上限/保留天数/容量上限/失焦隐藏)。
     /// Mutex 因 update_settings 写 / get_settings / window_event 读 并发。
     settings: Mutex<settings::Settings>,
+    /// 全局快捷键注册失败的原因(None = 注册成功)。启动时写入,改快捷键时更新;
+    /// get_shortcut_status / update_settings 用。Mutex 因命令可能并发调用。
+    shortcut_error: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -83,6 +87,11 @@ impl AppState {
     /// 用户设置的 Mutex 引用(get_settings / update_settings / window_event 用)。
     pub fn settings(&self) -> &Mutex<settings::Settings> {
         &self.settings
+    }
+
+    /// 快捷键注册状态的 Mutex 引用(get_shortcut_status / update_settings 用;锁中毒由调用方处理)。
+    pub fn shortcut_error(&self) -> &Mutex<Option<String>> {
+        &self.shortcut_error
     }
 
     /// 自身写入标志的引用(给「置位 → 干活 → 失败清回」的封装用)。
@@ -184,6 +193,9 @@ pub fn run() {
 
             // M3:全局快捷键插件 + toggle 窗口 handler
             // ⚠️ Tauri 2:register() 不再接 handler,handler 在 plugin Builder 的 with_handler 传入
+            // 启动时全局快捷键的注册结果(None = 成功)。桌面平台才会注册,其它平台保持 None
+            #[allow(unused_mut)]
+            let mut startup_shortcut_error: Option<String> = None;
             #[cfg(desktop)]
             {
                 let shortcut_str = user_settings.shortcut.clone();
@@ -202,7 +214,10 @@ pub fn run() {
                 use tauri_plugin_global_shortcut::GlobalShortcutExt;
                 match app.global_shortcut().register(shortcut_str.as_str()) {
                     Ok(()) => log::info!("[shortcut] 全局快捷键注册成功: {}", shortcut_str),
-                    Err(e) => log::error!("[shortcut] 注册快捷键 {} 失败: {e}", shortcut_str),
+                    Err(e) => {
+                        log::error!("[shortcut] 注册快捷键 {} 失败: {e}", shortcut_str);
+                        startup_shortcut_error = Some(e.to_string());
+                    }
                 }
             }
 
@@ -295,6 +310,7 @@ pub fn run() {
                 self_write_flag,
                 images_dir,
                 settings: Mutex::new(user_settings),
+                shortcut_error: Mutex::new(startup_shortcut_error),
             });
 
             // macOS:主窗口转 NSPanel 子类(全屏悬浮支持)
@@ -336,6 +352,7 @@ pub fn run() {
             get_storage_stats,
             clear_history,
             hide_window,
+            get_shortcut_status,
         ])
         // M3:窗口事件 — 失焦隐藏 + close 拦截转 hide
         .on_window_event(|window, event| {

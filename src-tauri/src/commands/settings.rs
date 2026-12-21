@@ -105,6 +105,63 @@ pub fn get_settings(state: State<'_, crate::AppState>) -> Result<Settings, AppEr
     read_settings_snapshot(state.settings())
 }
 
+/// 改快捷键:注销旧的 → 注册新的;新 的注册失败就回滚注册旧的。
+///
+/// 两种结果都写进「快捷键注册状态」:成功 → 清空;失败 → 按回滚是否成功决定(见
+/// [`shortcut_error_after_failed_change`])。返回 Err 时设置由调用方回滚(本函数不改设置)。
+fn reregister_shortcut(
+    app: &tauri::AppHandle,
+    state: &crate::AppState,
+    old: &Settings,
+    new: &Settings,
+) -> Result<(), AppError> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+    let gs = app.global_shortcut();
+
+    // 注销旧快捷键(忽略错误:旧快捷键可能已被系统其他 app 占用导致未注册成功)
+    let _ = gs.unregister(old.shortcut.as_str());
+
+    // 注册新快捷键
+    gs.register(new.shortcut.as_str()).map_err(|e| {
+        // 注册失败:尝试恢复旧快捷键
+        let rollback = gs.register(old.shortcut.as_str()).map_err(|re| re.to_string());
+        let status = shortcut_error_after_failed_change(old.shortcut.as_str(), rollback);
+        if let Some(ref re) = status {
+            log::error!("[shortcut] 回滚旧快捷键 {} 也失败: {re}", old.shortcut);
+        }
+        set_shortcut_error(state, status);
+        AppError::new(
+            codes::SHORTCUT_REGISTER_FAILED,
+            format!("注册快捷键 {} 失败: {e}", new.shortcut),
+        )
+    })?;
+
+    set_shortcut_error(state, None);
+    Ok(())
+}
+
+/// 写「快捷键注册状态」。锁中毒按兜底值继续:状态只是给人看的提示,不该让命令失败。
+fn set_shortcut_error(state: &crate::AppState, error: Option<String>) {
+    match state.shortcut_error().lock() {
+        Ok(mut guard) => *guard = error,
+        Err(_) => log::error!("[shortcut] 快捷键状态 Mutex 中毒,更新失败"),
+    }
+}
+
+/// 新快捷键注册失败之后,「快捷键注册状态」该记什么(纯函数,可单测)。
+///
+/// 设置已经(将要)回滚成旧快捷键,所以状态取决于旧快捷键能否注册回来:
+/// 回滚成功 → None(已注册);回滚也失败 → Some(旧快捷键注册失败的原因)。
+fn shortcut_error_after_failed_change(
+    old_shortcut: &str,
+    rollback: Result<(), String>,
+) -> Option<String> {
+    rollback
+        .err()
+        .map(|re| format!("注册快捷键 {old_shortcut} 失败: {re}"))
+}
+
 /// 更新设置(完整替换语义)。
 ///
 /// 联动副作用:
@@ -113,7 +170,7 @@ pub fn get_settings(state: State<'_, crate::AppState>) -> Result<Settings, AppEr
 ///   返回 `SETTINGS_CLEANUP_FAILED`(文案说明「设置已保存」)
 /// - autostart 由前端直接调 autostart 插件(不走 update_settings),此处不管
 ///
-/// ⚠️ 快捷键 register 失败时回滚 settings(保持旧快捷键)+ 返回错误。
+/// ⚠️ 快捷键 register 失败时回滚 settings(保持旧快捷键)+ 返回错误;注册结果同步进「快捷键注册状态」。
 ///
 /// 🔒 并发安全(C1 修复):整个「读旧值 + unregister/register + save + 写内存」
 /// 纳入一次 settings Mutex 锁保护,避免并发调用导致 unregister/register 交错。
@@ -128,29 +185,9 @@ pub fn update_settings(
 
     let old_settings = current.clone();
 
-    // 快捷键变化时先注销旧的 + 注册新的(失败则回滚)
+    // 快捷键变化时:注销旧 + 注册新(失败则回滚),并把结果同步到「快捷键注册状态」
     if shortcut_changed(&old_settings, &new_settings) {
-        use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
-        let gs = app.global_shortcut();
-
-        // 注销旧快捷键(忽略错误:旧快捷键可能已被系统其他 app 占用导致未注册成功)
-        let _ = gs.unregister(old_settings.shortcut.as_str());
-
-        // 注册新快捷键
-        gs.register(new_settings.shortcut.as_str()).map_err(|e| {
-            // 注册失败:尝试恢复旧快捷键
-            if let Err(re) = gs.register(old_settings.shortcut.as_str()) {
-                log::error!(
-                    "[shortcut] 回滚旧快捷键 {} 也失败: {re}",
-                    old_settings.shortcut
-                );
-            }
-            AppError::new(
-                codes::SHORTCUT_REGISTER_FAILED,
-                format!("注册快捷键 {} 失败: {e}", new_settings.shortcut),
-            )
-        })?;
+        reregister_shortcut(&app, &state, &old_settings, &new_settings)?;
     }
 
     // 持久化到 settings.json
@@ -489,6 +526,27 @@ mod tests {
             mutex.lock().expect("测试辅助:读锁内值").max_items,
             200,
             "经守卫写入的值应落进锁内设置"
+        );
+    }
+
+    // ===== 快捷键注册状态(WP-9 契约轮:改快捷键失败后的状态归因)=====
+
+    #[test]
+    fn shortcut_error_after_failed_change_rollback_ok_is_none() {
+        let status = shortcut_error_after_failed_change("Cmd+Shift+V", Ok(()));
+        assert_eq!(
+            status, None,
+            "回滚成功 → 设置已回到旧快捷键且注册回来了 → 状态应为 None(已注册)"
+        );
+    }
+
+    #[test]
+    fn shortcut_error_after_failed_change_rollback_failed_keeps_reason() {
+        let status = shortcut_error_after_failed_change("Cmd+X", Err("占用".to_string()));
+        assert_eq!(
+            status,
+            Some("注册快捷键 Cmd+X 失败: 占用".to_string()),
+            "回滚也失败 → 状态应记下旧快捷键注册失败的原因"
         );
     }
 }
