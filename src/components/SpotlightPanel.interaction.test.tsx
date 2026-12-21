@@ -411,9 +411,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     // 点「文字」筛选标签 → list_items 带 kinds=['text'],图片条目被滤掉
     await user.click(screen.getByRole('button', { name: '文字' }))
     await screen.findByText('已加载全部 2 条')
-    expect(
-      callsOf('list_items').some((c) => JSON.stringify(c.args?.kinds) === JSON.stringify(['text'])),
-    ).toBe(true)
+    expect(callsOf('list_items').map((c) => c.args?.kinds)).toContainEqual(['text'])
     expect(screen.queryByText('图片丙', { selector: 'li span' })).toBeNull()
 
     // 接着在搜索框打字、等防抖过去 → search_items 带上同一个筛选;
@@ -424,7 +422,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     await waitFor(() => expect(callsOf('search_items')).toHaveLength(1))
     const searchArgs = callsOf('search_items')[0]?.args ?? {}
     expect(searchArgs['query']).toBe('丙')
-    expect(JSON.stringify(searchArgs['kinds'])).toBe(JSON.stringify(['text']))
+    expect(searchArgs['kinds']).toEqual(['text'])
     await screen.findByText('0 条结果')
     expect(screen.queryByText('图片丙', { selector: 'li span' })).toBeNull()
   })
@@ -458,7 +456,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(await screen.findByText('图片丙', { selector: 'li span' })).toBeInTheDocument()
     expect(callsOf('list_items')).toHaveLength(0) // 搜索模式下换筛选不发 list_items
     const lastSearch = callsOf('search_items').at(-1)?.args ?? {}
-    expect(JSON.stringify(lastSearch['kinds'])).toBe(JSON.stringify(['text', 'image'])) // 两个标签都选中
+    expect(lastSearch['kinds']).toEqual(['text', 'image']) // 两个标签都选中
   })
 })
 

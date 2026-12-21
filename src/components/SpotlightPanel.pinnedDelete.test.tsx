@@ -14,7 +14,7 @@ import {
   settleMountDebounce,
 } from '@/test/spotlightTestKit'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { InvokeError } from '@core/api'
 
@@ -158,35 +158,56 @@ describe('SpotlightPanel 置顶条目不可删除', () => {
   })
 
   // 契约:错误提示 3 秒自动清除,但每条新提示必须重新计时——
-  // 若第一条提示的定时器不清掉,它会在 3 秒整点把后一条刚显示的提示提前清掉。
-  // 真实定时器 + 宽余量窗口:B 在 t≈1s 触发,B 的窗口断言在 t≈3.6s
-  // (A 的 3 秒已过、B 的 3 秒未到),最终清除断言在 t≈4.4s(B 的 3 秒已过)。
+  // showActionError 换新提示时先清掉上一条排的 setTimeout 再按 3 秒重排(组件里只有这一个定时器),
+  // 若第一条的定时器不清掉,它会在 3 秒整点把后一条刚显示的提示提前清掉。
+  // 假计时器推进的正是这一个 setTimeout(advanceTimersByTimeAsync 逐段推进同样能构造出
+  // 「A 的 3 秒已到、B 的 3 秒未到」的窗口),所以不需要真实等待 4 秒以上,毫秒级跑完验证同等严格;
+  // userEvent 以 advanceTimers 驱动其内部等待,与假时钟一致。
   it('第二条错误提示不会被第一条的定时器提前清掉(新提示重新计时,3 秒后才清除)', async () => {
-    const user = userEvent.setup()
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     fakeBackend.state.items = pinnedPlusTwo()
     await renderLoadedPanel()
     await settleMountDebounce()
 
-    // 错误 A(t≈0):置顶条目按 ⌫ → 前端预判的置顶提示(加载后第 0 行已自动选中置顶甲)
-    expect(selectedRowTitle()).toBe('置顶甲')
-    await user.keyboard('{Backspace}')
-    expect(screen.getByText('置顶条目不能删除，先按 P 取消置顶')).toBeInTheDocument()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    // RTL 的 asyncWrapper 在每次 userEvent 调用后用「setTimeout(0) + jest.advanceTimersByTime(0)」
+    // 清空微任务;vitest 环境没有 jest 全局,这个清空不会被推进 → 用例挂死。
+    // 补一个把 advance 转发给 vi 的 jest 兼容全局,让清空走同一个假时钟。
+    vi.stubGlobal('jest', { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) })
+    try {
+      // 错误 A(t=0):置顶条目按 ⌫ → 前端预判的置顶提示(加载后第 0 行已自动选中置顶甲)
+      expect(selectedRowTitle()).toBe('置顶甲')
+      await user.keyboard('{Backspace}')
+      expect(screen.getByText('置顶条目不能删除，先按 P 取消置顶')).toBeInTheDocument()
 
-    // 隔 1 秒(远小于 3 秒)触发错误 B:↓ 移到第 1 行(普通乙),换一条文案
-    await new Promise((resolve) => setTimeout(resolve, 1000))
-    await user.keyboard('{ArrowDown}')
-    expect(selectedRowTitle()).toBe('普通乙')
-    fakeBackend.state.nextDeleteError = new InvokeError('INTERNAL_ERROR', '后端炸了')
-    await user.keyboard('{Backspace}')
-    await waitFor(() => expect(screen.getByText('删除失败:后端炸了')).toBeInTheDocument())
-    expect(screen.queryByText('置顶条目不能删除，先按 P 取消置顶')).toBeNull()
+      // 隔 1 秒(远小于 3 秒)触发错误 B:↓ 移到第 1 行(普通乙),换一条文案
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+      await user.keyboard('{ArrowDown}')
+      expect(selectedRowTitle()).toBe('普通乙')
+      fakeBackend.state.nextDeleteError = new InvokeError('INTERNAL_ERROR', '后端炸了')
+      await user.keyboard('{Backspace}')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(screen.getByText('删除失败:后端炸了')).toBeInTheDocument()
+      expect(screen.queryByText('置顶条目不能删除，先按 P 取消置顶')).toBeNull()
 
-    // A 的 3 秒已到、B 的 3 秒未到的窗口里:B 仍在显示
-    await new Promise((resolve) => setTimeout(resolve, 2600))
-    expect(screen.getByText('删除失败:后端炸了')).toBeInTheDocument()
+      // A 的 3 秒已到(t≈3.6s)、B 的 3 秒未到的窗口里:B 仍在显示——A 的定时器没把它提前清掉
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2600)
+      })
+      expect(screen.getByText('删除失败:后端炸了')).toBeInTheDocument()
 
-    // 过了 B 的 3 秒:清除
-    await new Promise((resolve) => setTimeout(resolve, 800))
-    expect(screen.queryByText('删除失败:后端炸了')).toBeNull()
-  }, 15000)
+      // 过了 B 的 3 秒(t≈4.4s):清除
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(800)
+      })
+      expect(screen.queryByText('删除失败:后端炸了')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
 })

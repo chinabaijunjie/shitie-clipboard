@@ -67,9 +67,12 @@ const fakeBackend = vi.hoisted(() => {
   }
 
   /** list_items / search_items 共用的 kinds 口径,与后端 storage/items.rs::kind_where 同一个口径:
+   *  空筛选恒命中(后端空 Vec = 不过滤:kind_where 的 None/空短路,commands 层再 filter(|ks| !ks.is_empty()));
    *  不带前缀的值要求 contentKind 相等**且条目没有子类型**(链接 / Markdown 有自己的筛选条件,不算普通「文字」),
-   *  subtype: 前缀的值比 contentSubtype;各条件任一命中即算匹配。 */
+   *  subtype: 前缀的值比 contentSubtype;各条件任一命中即算匹配。
+   *  与生产 hook matchesKindFilter 共用的用例表在 src/test/kindFilterCases.ts。 */
   function matchesKinds(item: Item, kinds: string[]): boolean {
+    if (kinds.length === 0) return true
     return kinds.some((k) =>
       k.startsWith('subtype:')
         ? item.contentSubtype === k.slice('subtype:'.length)
@@ -151,10 +154,13 @@ const fakeBackend = vi.hoisted(() => {
     }
   }
 
-  return { state, handle }
+  return { state, handle, matchesKinds }
 })
 
 export { fakeBackend }
+
+/** 假后端的类型筛选谓词(matchesKinds,行为与内部使用完全一致),供 kindFilterCases.test.ts 喂共用用例表 */
+export const { matchesKinds } = fakeBackend
 
 // ============================================================
 // 测试辅助
