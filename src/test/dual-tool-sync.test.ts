@@ -165,6 +165,22 @@ function restoreFromHead(repo: string, rel: string): void {
   writeFileSync(path.join(repo, rel), git(repo, ['show', `HEAD:${rel}`]))
 }
 
+/**
+ * 版本号漂移用例的替换对:从夹具拷来的 tauri.conf.json 内容里解析当前版本号,算出下一个 patch 号。
+ * 版本号不能写死在断言里——仓库一 bump(如 2.1.0 → 2.1.1)用例就跟着红;夹具原样拷真仓库,所以从
+ * `before` 动态取当前值,漂移永远是「当前 → 下一个 patch」。
+ */
+function versionDriftPair(before: string): { from: string; to: string } {
+  const match = before.match(/"version": "(\d+)\.(\d+)\.(\d+)"/)
+  if (!match) {
+    throw new Error(`夹具 tauri.conf.json 里解析不出 semver 版本号,开头是: ${before.slice(0, 120)}`)
+  }
+  return {
+    from: match[0],
+    to: `"version": "${Number(match[1])}.${Number(match[2])}.${Number(match[3]) + 1}"`,
+  }
+}
+
 /** 把原始字节直接塞进暂存区(plumbing:hash-object + update-index --cacheinfo),不动工作区文件 */
 function stageBytes(repo: string, rel: string, bytes: Buffer): void {
   const hash = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: repo, input: bytes })
@@ -270,8 +286,9 @@ describe('pre-commit 整钩子（临时夹具）', () => {
     initRepo(repo)
     const conf = path.join(repo, 'src-tauri/tauri.conf.json')
     const before = readFileSync(conf, 'utf8')
-    expect(before.split('"version": "2.1.0"')).toHaveLength(2) // 恰好出现一次，替换才不打空
-    writeFileSync(conf, before.replace('"version": "2.1.0"', '"version": "2.1.1"'))
+    const { from, to } = versionDriftPair(before) // 当前版本号从夹具读,写死会让仓库一 bump 用例就红
+    expect(before.split(from)).toHaveLength(2) // 恰好出现一次，替换才不打空
+    writeFileSync(conf, before.replace(from, to))
     git(repo, ['add', 'src-tauri/tauri.conf.json'])
     restoreFromHead(repo, 'src-tauri/tauri.conf.json')
     const r = runHook(repo)
@@ -513,13 +530,14 @@ describe('pre-commit 整钩子（临时夹具）', () => {
   })
 
   it.skipIf(process.platform === 'win32')('非 UTF-8 locale（子进程输出含中文）→ 钩子不因解码崩溃，仍报人话、不含 Traceback', () => {
-    // 场景同「版本号漂移已暂存、工作区又还原」:让第 1 道的 cjs 输出含中文
+    // 场景同「版本号漂移已暂存、工作区又还原」:让第 1 道的 cjs 输出含中文;版本号同样从夹具动态取
     const repo = makeFixture()
     initRepo(repo)
     const conf = path.join(repo, 'src-tauri/tauri.conf.json')
     const before = readFileSync(conf, 'utf8')
-    expect(before.split('"version": "2.1.0"')).toHaveLength(2)
-    writeFileSync(conf, before.replace('"version": "2.1.0"', '"version": "2.1.1"'))
+    const { from, to } = versionDriftPair(before)
+    expect(before.split(from)).toHaveLength(2) // 恰好出现一次，替换才不打空
+    writeFileSync(conf, before.replace(from, to))
     git(repo, ['add', 'src-tauri/tauri.conf.json'])
     restoreFromHead(repo, 'src-tauri/tauri.conf.json')
     // LC_ALL=C 时 text=True 按 ascii 解码子进程输出会炸;PYTHONIOENCODING 保钩子自己打印中文不炸
