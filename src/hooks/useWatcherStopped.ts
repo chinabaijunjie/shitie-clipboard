@@ -10,21 +10,23 @@
  *
  * 契约:
  * - isWatcherStopped():读当前闩锁,可随时调用(含无组件挂载时)。
- * - watchWatcherStopped():幂等注册 Tauri 事件监听;失败只记日志不上抛,下次调用重试。
+ * - watchWatcherStopped():幂等注册 Tauri 事件监听;注册失败自动重试,重试耗尽只记日志不上抛,
+ *   下一次调用(如组件下一次挂载)再试。
  * - useWatcherStopped():React 视图;挂载时读当前闩锁初值(未挂载期间到达的事件
  *   直接可读)并补注册监听,订阅应用内广播保持刷新。
  * - __resetWatcherStoppedForTest():仅测试用,生产代码不得调用。
  */
 import { useEffect, useState } from 'react'
-import { listen } from '@tauri-apps/api/event'
 
 import { EVENTS, TAURI_EVENTS, eventBus } from '@core/events'
+
+import { subscribeTauriEvent } from './useTauriEvent'
 
 // 模块级闩锁:见文件头「WHY 模块级」。本次运行内不复位,重启应用才能恢复监听。
 let watcherStopped = false
 
 // 注册标记:进入 watchWatcherStopped 时同步置 true(防并发重复注册);
-// listen 失败则置回 false,让下一次调用重试。
+// 注册失败(自动重试耗尽)则置回 false,让下一次调用(如组件下一次挂载)再试。
 let listening = false
 
 /** 读闩锁(组件未挂载期间到达的事件也先落在这里,重新挂载时能直接读到)。 */
@@ -40,16 +42,14 @@ export async function watchWatcherStopped(): Promise<void> {
   if (listening) return
   listening = true
   try {
-    await listen<unknown>(TAURI_EVENTS.WATCHER_STOPPED, () => {
+    await subscribeTauriEvent<unknown>(TAURI_EVENTS.WATCHER_STOPPED, () => {
       watcherStopped = true
       eventBus.emit(EVENTS.WATCHER_STOPPED_CHANGED)
     })
   } catch (error) {
-    // 只 console.error 不上抛:added 监听走同一条 listen 通道,通道坏了列表本身
-    // 就不更新,那是更早暴露的问题,不再叠加新的用户可见提示。
-    // 此处置回 false,下一次调用(如组件下一次挂载)会重试注册。
+    // 重试耗尽仍失败:置回 false,下一次调用(如组件下一次挂载)会再试
     listening = false
-    console.error('[useWatcherStopped] 注册监听线程停止事件失败:', error)
+    console.error('[useWatcherStopped] 注册监听线程停止事件失败(已重试):', error)
   }
 }
 

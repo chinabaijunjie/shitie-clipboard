@@ -3,7 +3,7 @@
  *
  * 职责(单一):管理剪贴板列表数据状态。
  * - 初次加载:invoke('list_items')
- * - 实时更新:listen('clipboard://added') → 把新条目前置(去重)
+ * - 实时更新:订阅 clipboard://added 事件(注册失败自动重试)→ 把新条目前置(去重)
  * - 删除:invoke('delete_item') → 从列表移除
  *
  * 不关心 UI 怎么展示(那是 ClipboardList 的事),不关心键盘交互(那是 SpotlightPanel 的事),
@@ -12,12 +12,13 @@
  * 随写随测(§1.22):列表更新逻辑抽成纯函数 applyAddedItem / removeItem,可单测。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { listen } from '@tauri-apps/api/event'
 
 import { call } from '@core/api'
 import { TAURI_EVENTS } from '@core/events'
 import { ClipboardItemSchema, ListPageSchema } from '@core/types'
 import type { ClipboardItem } from '@core/types'
+
+import { subscribeTauriEvent } from './useTauriEvent'
 
 /** 每页拉取条数(与 Rust DEFAULT_LIST_LIMIT 对齐;触底自动加载下一页) */
 const PAGE_SIZE = 50
@@ -126,6 +127,8 @@ export interface UseClipboardItemsResult {
   items: ClipboardItem[]
   loading: boolean
   error: string | null
+  /** added 事件订阅注册失败(自动重试耗尽):true 时新复制的内容不会实时出现,界面据此提示用户 */
+  listenFailed: boolean
   /** 过滤口径下的命中总数(分页 total;hasMore = items.length < total) */
   total: number
   /** 是否还有下一页(触底加载用) */
@@ -156,6 +159,8 @@ export function useClipboardItems(): UseClipboardItemsResult {
   const [items, setItems] = useState<ClipboardItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  // added 事件订阅注册失败(自动重试耗尽)的标志:界面据此提示用户「新复制的内容不会实时出现」
+  const [listenFailed, setListenFailed] = useState(false)
   const [total, setTotal] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
   const [searchQuery, setSearchQuery] = useState<string | null>(null)
@@ -255,30 +260,39 @@ export function useClipboardItems(): UseClipboardItemsResult {
 
     void load()
 
-    // 监听后端新增/更新事件(仅非搜索模式 + 无类型筛选时更新)
-    const unlistenPromise = listen<unknown>(TAURI_EVENTS.CLIPBOARD_ADDED, (event) => {
-      if (cancelled) return
-      if (searchQueryRef.current !== null) return // 搜索模式:忽略新内容
-      try {
-        // §8 边界校验:事件 payload 同样经 Zod 校验
-        const item = ClipboardItemSchema.parse(event.payload)
-        // 有类型筛选时,按与后端 kind_where 同一个口径取舍(空筛选恒命中),见 matchesKindFilter
-        if (!matchesKindFilter(item, kindFilterRef.current)) return
-        // CR 修复:重复复制(同 id)走后端 dedup 更新也会 emit,但列表长度不变——
-        // 仅新增条目才递增 total,否则 total 单调虚增导致 hasMore 恒真
-        const isNew = !itemsRef.current.some((it) => it.id === item.id)
-        setItems((prev) => applyAddedItem(prev, item))
-        if (isNew) setTotal((t) => t + 1)
-      } catch (e) {
-        console.error('[clipboard] added 事件 payload 校验失败:', e)
-      }
+    // 监听后端新增/更新事件(仅非搜索模式 + 无类型筛选时更新)。
+    // 注册失败会自动重试;重试耗尽仍失败 → 记一个标志,界面据此提示用户(新复制的内容不会实时出现)
+    const subscription = subscribeTauriEvent<unknown>(
+      TAURI_EVENTS.CLIPBOARD_ADDED,
+      (payload) => {
+        if (cancelled) return
+        if (searchQueryRef.current !== null) return // 搜索模式:忽略新内容
+        try {
+          // §8 边界校验:事件 payload 同样经 Zod 校验
+          const item = ClipboardItemSchema.parse(payload)
+          // 有类型筛选时,按与后端 kind_where 同一个口径取舍(空筛选恒命中),见 matchesKindFilter
+          if (!matchesKindFilter(item, kindFilterRef.current)) return
+          // CR 修复:重复复制(同 id)走后端 dedup 更新也会 emit,但列表长度不变——
+          // 仅新增条目才递增 total,否则 total 单调虚增导致 hasMore 恒真
+          const isNew = !itemsRef.current.some((it) => it.id === item.id)
+          setItems((prev) => applyAddedItem(prev, item))
+          if (isNew) setTotal((t) => t + 1)
+        } catch (e) {
+          console.error('[clipboard] added 事件 payload 校验失败:', e)
+        }
+      },
+      { isCancelled: () => cancelled },
+    )
+    subscription.catch((e: unknown) => {
+      console.error('[clipboard] listen 注册失败(已重试):', e)
+      if (!cancelled) setListenFailed(true)
     })
 
     return () => {
       cancelled = true
-      // 处理 listen Promise rejection(注册失败时),避免 unhandled rejection
-      unlistenPromise.catch((e) => console.error('[clipboard] listen 注册失败:', e))
-      void unlistenPromise.then((fn) => fn())
+      // 注销的唯一路径在这里:卸载时订阅已就绪就立即注销,尚未返回则在拿到注销函数的那一刻注销(恰好一次);
+      // 已失败的那次上面 catch 里记过日志,这里只防未处理的 rejection
+      void subscription.then((off) => off()).catch(() => {})
     }
   }, [])
 
@@ -367,5 +381,5 @@ export function useClipboardItems(): UseClipboardItemsResult {
     )
   }, [])
 
-  return { items, loading, error, total, hasMore: items.length < total, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, moveToFront: moveToFrontAction, togglePin }
+  return { items, loading, error, listenFailed, total, hasMore: items.length < total, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, moveToFront: moveToFrontAction, togglePin }
 }

@@ -1,20 +1,21 @@
 /**
  * useWatcherStopped 单测 — 剪贴板监听线程停止状态(应用级闩锁)
  *
- * 覆盖(W1–W6):
+ * 覆盖(W1–W5 + 注册失败自动重试):
  * - W1 未收到事件时为 false
  * - W2 收到 Tauri 事件 → true;且 listen 注册的事件名恰为 TAURI_EVENTS.WATCHER_STOPPED
  * - W3 置位后卸载再挂载仍为 true(闩锁不随组件卸载丢失,不发第二次事件)
  * - W4 组件未挂载期间到达的事件不丢(用户停在设置页时监听停止的核心场景)
  * - W5 listen 只注册一次(两个组件同时挂载、反复挂载卸载,幂等)
- * - W6 注册失败不抛未处理异常,下一次挂载重试后事件可正常生效
+ * - 注册失败自动重试:失败一次 1 秒后重试成功,事件照常置位,未耗尽时不记错误日志
+ * - 重试全部耗尽:只记一次错误日志、不抛未处理异常,下一次挂载会再试
  *
- * mock 策略:@tauri-apps/api/event 按事件名存回调,
+ * mock 策略:@tauri-apps/api/event 按事件名存回调,listen 可控「失败几次」,
  * 照 src/components/SpotlightPanel.status.test.tsx 的 statusMock / emitTauriEvent 写法。
  * @testing-library/react v16 自带 renderHook,直接用(不必手写探针组件)。
  */
 import { act, renderHook } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TAURI_EVENTS } from '@core/events'
 import {
@@ -27,15 +28,15 @@ const listenMock = vi.hoisted(() => ({
   /** 按事件名存回调(模拟 Tauri 的按名分发) */
   callbacks: {} as Record<string, (event: { payload: unknown }) => void>,
   callCount: 0,
-  /** 置 true 后下一次 listen 调用 reject 一次并自行清零(W6 用) */
-  failNext: false,
+  /** 接下来 N 次 listen 调用失败(0 = 全部成功);注册失败自动重试用例用 */
+  failCount: 0,
 }))
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async (event: string, cb: (event: { payload: unknown }) => void) => {
     listenMock.callCount += 1
-    if (listenMock.failNext) {
-      listenMock.failNext = false
+    if (listenMock.failCount > 0) {
+      listenMock.failCount -= 1
       throw new Error('listen mock: 通道故障')
     }
     listenMock.callbacks[event] = cb
@@ -59,7 +60,11 @@ beforeEach(() => {
   __resetWatcherStoppedForTest()
   listenMock.callbacks = {}
   listenMock.callCount = 0
-  listenMock.failNext = false
+  listenMock.failCount = 0
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 describe('useWatcherStopped(应用级闩锁)', () => {
@@ -134,29 +139,72 @@ describe('useWatcherStopped(应用级闩锁)', () => {
     c.unmount()
   })
 
-  it('W6:注册失败不抛未处理异常(只记日志),下一次挂载重试后事件可正常生效', async () => {
+  it('注册失败一次 → 1 秒后自动重试成功:listen 共调 2 次、回调已注册、事件能置位;未耗尽时不记错误日志', async () => {
+    vi.useFakeTimers()
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    listenMock.failNext = true
+    listenMock.failCount = 1
 
-    const first = renderHook(() => useWatcherStopped())
+    const { result, unmount } = renderHook(() => useWatcherStopped())
     await act(async () => {}) // 让失败的 listen 落地
     expect(listenMock.callCount).toBe(1)
-    expect(Object.keys(listenMock.callbacks)).toEqual([]) // 未注册成功
-    expect(first.result.current).toBe(false)
-    expect(errorSpy).toHaveBeenCalledTimes(1) // 失败被 catch 并记日志(证明 rejection 被处理)
-    first.unmount()
-    errorSpy.mockRestore()
+    expect(Object.keys(listenMock.callbacks)).toEqual([]) // 尚未注册成功
+    expect(result.current).toBe(false)
+    expect(errorSpy).not.toHaveBeenCalled() // 重试还没耗尽,不算失败
 
-    // 下一次挂载:重试注册成功,事件能正常置位
-    const second = renderHook(() => useWatcherStopped())
-    await act(async () => {})
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000) // 1 秒后自动重试
+    })
     expect(listenMock.callCount).toBe(2)
     expect(Object.keys(listenMock.callbacks)).toEqual([TAURI_EVENTS.WATCHER_STOPPED])
+    expect(errorSpy).not.toHaveBeenCalled()
 
     act(() => {
       emitTauriEvent(TAURI_EVENTS.WATCHER_STOPPED, STOP_REASON)
     })
-    expect(second.result.current).toBe(true)
+    expect(result.current).toBe(true)
+    expect(isWatcherStopped()).toBe(true)
+
+    errorSpy.mockRestore()
+    unmount()
+  })
+
+  it('3 次注册全部失败 → 记一次错误日志、不抛未处理异常;下一次挂载会再试', async () => {
+    vi.useFakeTimers()
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    listenMock.failCount = 99
+    const unhandled: unknown[] = []
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandledRejection)
+
+    const first = renderHook(() => useWatcherStopped())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000) // 第一次重试(仍失败)
+    })
+    expect(listenMock.callCount).toBe(2)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000) // 第二次重试(失败,耗尽)
+    })
+    expect(listenMock.callCount).toBe(3)
+    expect(errorSpy).toHaveBeenCalledTimes(1) // 失败被 catch 并只记一次日志(证明 rejection 被处理)
+    expect(Object.keys(listenMock.callbacks)).toEqual([]) // 未注册成功
+    expect(first.result.current).toBe(false)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(listenMock.callCount).toBe(3) // 耗尽后不再自动重试
+    expect(unhandled).toEqual([]) // 无未处理的 rejection
+
+    first.unmount()
+    // 下一次挂载(如回到主面板)会再试注册:listen 次数继续增加
+    const second = renderHook(() => useWatcherStopped())
+    await act(async () => {})
+    expect(listenMock.callCount).toBe(4)
+
+    errorSpy.mockRestore()
+    process.off('unhandledRejection', onUnhandledRejection)
     second.unmount()
   })
 })
