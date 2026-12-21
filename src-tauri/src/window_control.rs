@@ -150,6 +150,7 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
             }
         }
     }
+    // 这一处调用没有单测守护(判断本身在 should_notify_window_shown 里测;这里需要真实窗口),由实弹走查覆盖。
     // 仅「不可见 → 可见」时发 window://shown,前端把选中复位到第 0 条;
     // 已可见时(托盘「显示剪贴板」)不发,保留用户手工选中的那条
     if should_notify_window_shown(was_visible) {

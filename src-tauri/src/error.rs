@@ -43,6 +43,8 @@ pub mod codes {
     pub const SHORTCUT_REGISTER_FAILED: &str = "SHORTCUT_REGISTER_FAILED";
     /// 对置顶条目做了不允许的操作(删除)。置顶条目须先取消置顶才能删除
     pub const ITEM_PINNED: &str = "ITEM_PINNED";
+    /// 条目内容不可用(回填的准备阶段:所有格式都缺失、损坏或读不出,此时剪贴板还没被碰)
+    pub const ITEM_CONTENT_UNAVAILABLE: &str = "ITEM_CONTENT_UNAVAILABLE";
 }
 
 /// Tauri command 统一错误类型,序列化为 `{ code, message }` 给前端。

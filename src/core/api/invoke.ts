@@ -46,6 +46,8 @@ export const InvokeErrorCode = {
   SHORTCUT_REGISTER_FAILED: 'SHORTCUT_REGISTER_FAILED',
   /** 对置顶条目做了不允许的操作(删除)。置顶条目须先取消置顶才能删除 */
   ITEM_PINNED: 'ITEM_PINNED',
+  /** 条目内容不可用(回填的准备阶段:所有格式都缺失、损坏或读不出,此时剪贴板还没被碰) */
+  ITEM_CONTENT_UNAVAILABLE: 'ITEM_CONTENT_UNAVAILABLE',
 } as const
 
 export type InvokeErrorCode = (typeof InvokeErrorCode)[keyof typeof InvokeErrorCode]

@@ -166,7 +166,13 @@ pub struct PreparedCopyBack {
 /// 回填第一步「准备」:读 DB 该条所有格式 → 组装 Vec<ClipboardContent>。
 ///
 /// 不碰系统剪贴板,所以不需要自身写入标志保护(标志见 [`with_self_write_flag`])。
-/// 条目不存在、组装后无可回填内容 → 报错(此时剪贴板未被触碰,失败无副作用)。
+///
+/// 错误码:条目或格式数据不存在 → `NOT_FOUND`;条目有格式行但组装后无内容
+/// (正文全缺失或读不出) → `ITEM_CONTENT_UNAVAILABLE`。
+/// 报错发生在写剪贴板之前,此时剪贴板未被触碰,失败无副作用。
+///
+/// 正文缺失(NULL 或长度 0)的格式一律告警 + 跳过,不回填空内容(空内容贴出去是空白,
+/// 界面却按成功处理);所有格式都被跳过时按条目内容不可用报错,提示删除该条后重新复制。
 ///
 /// M2 多格式回填:把该 item 所有存下来的格式都写回(保留 Word 富文本格式等)。
 pub fn prepare_copy_back(
@@ -184,7 +190,7 @@ pub fn prepare_copy_back(
     }
 
     // 组装 Vec<ClipboardContent>(纯函数,可单测)
-    let assembled = assemble_contents(&formats, images_dir);
+    let assembled = assemble_contents(id, &formats, images_dir);
 
     // 诊断日志:回填了哪些格式(排障关键)
     let format_summary: Vec<&str> = assembled.contents.iter().map(|c| match c {
@@ -199,11 +205,15 @@ pub fn prepare_copy_back(
         id, format_summary, &truncate_chars(&assembled.title, 40));
 
     if assembled.contents.is_empty() {
-        // 若曾有图片读盘失败,用更明确的错误(告知磁盘图可能损坏),而非笼统「无可回填格式」
-        let msg = assembled
-            .image_read_error
-            .unwrap_or_else(|| format!("条目 {} 无可回填的格式", id));
-        return Err(AppError::new(codes::CLIPBOARD_WRITE_FAILED, msg));
+        // 组装后无内容 → 独立错误码 + 可照着做的提示,不再笼统报「写剪贴板失败」;
+        // 若曾有图片读盘失败,沿用其原文(告知磁盘图可能损坏),句尾补同一句指引
+        let msg = match assembled.image_read_error {
+            Some(read_err) => format!("{read_err};可删除这条记录后重新复制"),
+            None => format!(
+                "条目 {id} 的内容缺失,没有可回填的格式;这条记录可能已损坏,可删除后重新复制"
+            ),
+        };
+        return Err(AppError::new(codes::ITEM_CONTENT_UNAVAILABLE, msg));
     }
 
     Ok(PreparedCopyBack {
@@ -270,16 +280,20 @@ struct AssembledContents {
 
 /// 把 DB 格式行组装成 `Vec<ClipboardContent>`(纯函数,可单测)。
 ///
-/// 逐行解析格式(每种 UTI 的解析委托给下方 `plain_text_content` / `lossy_text` /
+/// 逐行解析格式(每种 UTI 的解析委托给下方 `plain_text_content` / `text_content_or_skip` /
 /// `image_content` 辅助函数):
 /// - 文本/富文本/HTML → 对应 `ClipboardContent` 变体
 /// - 文件 URL → `ClipboardContent::Files`(按行 split)
 /// - 图片(PNG/TIFF)→ 从磁盘读原图 → `ClipboardContent::Image`
 /// - 非白名单 UTI → 跳过(debug 日志)
+/// - 正文缺失(NULL 或长度 0)的格式一律告警 + 跳过,不回填空内容(空内容贴出去是空白,
+///   界面却按成功处理);所有格式都被跳过时,调用方按条目内容不可用报错
 ///
+/// `id` 只用于缺失告警日志(排障定位到条目),不参与组装。
 /// `title` 取第一个有效格式的值(纯文本内容 / 首个文件 URL / 「图片」)。
 /// 图片读盘失败不阻断,记录到 `image_read_error`(若导致 contents 为空,调用方据此报错)。
 fn assemble_contents(
+    id: i64,
     formats: &[items::FormatRow],
     images_dir: &std::path::Path,
 ) -> AssembledContents {
@@ -295,23 +309,29 @@ fn assemble_contents(
         };
         match white_uti {
             WhitelistUti::PlainText => {
-                if let Some(content) = plain_text_content(uti_str, blob) {
+                if let Some(content) = plain_text_content(id, uti_str, blob) {
                     take_text_title(&mut title, &content);
                     contents.push(content);
                 }
             }
             WhitelistUti::Rich => {
-                contents.push(ClipboardContent::Rtf(lossy_text(blob)));
+                if let Some(text) = text_content_or_skip(id, uti_str, blob) {
+                    contents.push(ClipboardContent::Rtf(text));
+                }
             }
             WhitelistUti::Html => {
-                contents.push(ClipboardContent::Html(lossy_text(blob)));
+                if let Some(text) = text_content_or_skip(id, uti_str, blob) {
+                    contents.push(ClipboardContent::Html(text));
+                }
             }
             WhitelistUti::FileUrl => {
-                let files: Vec<String> = lossy_text(blob).lines().map(String::from).collect();
-                if title.is_empty() {
-                    title = files.first().cloned().unwrap_or_default();
+                if let Some(text) = text_content_or_skip(id, uti_str, blob) {
+                    let files: Vec<String> = text.lines().map(String::from).collect();
+                    if title.is_empty() {
+                        title = files.first().cloned().unwrap_or_default();
+                    }
+                    contents.push(ClipboardContent::Files(files));
                 }
-                contents.push(ClipboardContent::Files(files));
             }
             WhitelistUti::Png | WhitelistUti::Tiff => match image_content(images_dir, file_path) {
                 Ok(Some(img_content)) => {
@@ -330,7 +350,7 @@ fn assemble_contents(
 }
 
 /// title 仍为空时,用第一个有效纯文本的内容补 title(title 取第一个有效纯文本)。
-/// `Some(空字节)` 解出的空文本同样会到这里:对空 title 赋空串,无可观察变化。
+/// 正文缺失(NULL 或 0 长)的纯文本在 `plain_text_content` 已被跳过,空文本进不到这里。
 fn take_text_title(title: &mut String, content: &ClipboardContent) {
     if !title.is_empty() {
         return;
@@ -340,29 +360,52 @@ fn take_text_title(title: &mut String, content: &ClipboardContent) {
     }
 }
 
+/// 格式行的正文是否缺失:blob 为 NULL 或长度为 0 都算(纯函数,可单测)。
+fn blob_is_missing(blob: &Option<Vec<u8>>) -> bool {
+    blob.as_ref().is_none_or(|bytes| bytes.is_empty())
+}
+
+/// 记一条「格式正文缺失、跳过不回填」的告警。只写条目编号、格式名和缺失形态,不写内容——内容可能敏感。
+fn log_missing_content(id: i64, uti: &str, blob: &Option<Vec<u8>>) {
+    let shape = if blob.is_none() { "为 NULL" } else { "长度为 0" };
+    log::warn!("[copy_back] 条目 {id} 的格式 {uti} 正文{shape},跳过不回填");
+}
+
+/// 富文本 / HTML / 文件链接格式行 → 文本(正文缺失则告警并跳过)。
+///
+/// - 正文缺失(NULL 或长度 0)→ `None`(跳过该格式,不回填空内容)
+/// - 其余 → `Some(lossy 解码文本)`(lossy:坏字节替换 U+FFFD 优于整段报错,
+///   与捕获时的 lossy 策略一致)
+fn text_content_or_skip(id: i64, uti: &str, blob: &Option<Vec<u8>>) -> Option<String> {
+    if blob_is_missing(blob) {
+        log_missing_content(id, uti, blob);
+        return None;
+    }
+    Some(lossy_text(blob))
+}
+
 /// 纯文本格式行 → Text 内容。
 ///
-/// - 合法 UTF-8 → `Some(Text(text))`(空字节串也是合法 UTF-8 → 空文本)
-/// - blob 为 NULL → `None`(跳过该格式,不回填;warn 只写 uti,不写内容——内容可能敏感;
-///   与非 UTF-8 跳过同一口径,避免把剪贴板回填成空白)
-/// - 非 UTF-8 → `None`(跳过该格式,不回填坏字节;warn 只写 uti/字节数/错误位置,
+/// - 正文缺失(NULL 或长度 0)→ `None`(告警 + 跳过该格式,不回填空内容;
+///   与富文本/HTML/文件链接同一口径,避免把剪贴板回填成空白)
+/// - 合法 UTF-8 → `Some(Text(text))`
+/// - 非 UTF-8 → `None`(跳过该格式,不回填坏字节;warn 只写条目编号/uti/字节数/错误位置,
 ///   不写内容本身——内容可能敏感)
-fn plain_text_content(uti: &str, blob: &Option<Vec<u8>>) -> Option<ClipboardContent> {
-    match blob {
-        Some(bytes) => match String::from_utf8(bytes.clone()) {
-            Ok(text) => Some(ClipboardContent::Text(text)),
-            Err(e) => {
-                log::warn!(
-                    "[copy_back] 纯文本格式 {} 非合法 UTF-8({} 字节),跳过不回填: {}",
-                    uti,
-                    bytes.len(),
-                    e.utf8_error()
-                );
-                None
-            }
-        },
-        None => {
-            log::warn!("[copy_back] 纯文本格式 {} blob 为 NULL,跳过不回填", uti);
+fn plain_text_content(id: i64, uti: &str, blob: &Option<Vec<u8>>) -> Option<ClipboardContent> {
+    // 先判缺失,NULL 和长度 0 都不回填;再解 UTF-8
+    if blob_is_missing(blob) {
+        log_missing_content(id, uti, blob);
+        return None;
+    }
+    let bytes = blob.as_deref().unwrap_or(&[]);
+    match String::from_utf8(bytes.to_vec()) {
+        Ok(text) => Some(ClipboardContent::Text(text)),
+        Err(e) => {
+            log::warn!(
+                "[copy_back] 条目 {id} 的纯文本格式 {uti} 非合法 UTF-8({} 字节),跳过不回填: {}",
+                bytes.len(),
+                e.utf8_error()
+            );
             None
         }
     }

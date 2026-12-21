@@ -131,9 +131,9 @@ fn test_images_dir() -> std::path::PathBuf {
     }
 
     #[test]
-    fn prepare_copy_back_with_only_null_blob_plain_text_returns_write_failed() {
-        // 条目只有一行 data_blob=NULL 的纯文本格式 → 组装后无可回填内容 →
-        // CLIPBOARD_WRITE_FAILED「无可回填的格式」
+    fn prepare_copy_back_with_only_null_blob_plain_text_returns_item_content_unavailable() {
+        // 条目只有一行 data_blob=NULL 的纯文本格式 → 正文缺失的格式被跳过,
+        // 组装后无可回填内容 → ITEM_CONTENT_UNAVAILABLE(独立的错误码 + 可操作的提示)
         // (当前入库路径产不出 NULL blob,这里手工 INSERT 构造该形态)
         let conn = init_db_in_memory().unwrap();
         conn.execute(
@@ -153,10 +153,15 @@ fn test_images_dir() -> std::path::PathBuf {
         let err = prepare_copy_back(&conn, id, &test_images_dir())
             .err()
             .expect("只有 NULL blob 纯文本应返回 Err");
-        assert_eq!(err.code, codes::CLIPBOARD_WRITE_FAILED);
+        assert_eq!(err.code, codes::ITEM_CONTENT_UNAVAILABLE);
         assert!(
-            err.message.contains("无可回填的格式"),
-            "message 应含「无可回填的格式」,实际: {}",
+            err.message.contains("内容缺失"),
+            "message 应含「内容缺失」,实际: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("可删除"),
+            "message 应含「可删除」,实际: {}",
             err.message
         );
     }
@@ -369,7 +374,7 @@ fn test_images_dir() -> std::path::PathBuf {
     fn assemble_text_only() {
         // 纯文本格式 → 1 个 Text content + title 取文本内容
         let formats = [text_row(uti::UTI_PLAIN_TEXT, b"Hello world")];
-        let result = assemble_contents(&formats, &test_images_dir());
+        let result = assemble_contents(7, &formats, &test_images_dir());
 
         assert_eq!(result.contents.len(), 1, "应组装 1 个 content");
         assert!(matches!(result.contents[0], ClipboardContent::Text(_)), "应为 Text");
@@ -385,7 +390,7 @@ fn test_images_dir() -> std::path::PathBuf {
             text_row(uti::UTI_RTF, b"{\\rtf1 Hello}"),
             text_row(uti::UTI_HTML, b"<p>Hello</p>"),
         ];
-        let result = assemble_contents(&formats, &test_images_dir());
+        let result = assemble_contents(7, &formats, &test_images_dir());
 
         assert_eq!(result.contents.len(), 3, "应组装 3 个 content");
         assert_eq!(result.title, "Hello", "title 取首个(纯文本)");
@@ -395,7 +400,7 @@ fn test_images_dir() -> std::path::PathBuf {
     fn assemble_file_url() {
         // file-url → Files content + title 取首个文件 URL
         let formats = [text_row(uti::UTI_FILE_URL, b"file:///Users/foo/report.pdf")];
-        let result = assemble_contents(&formats, &test_images_dir());
+        let result = assemble_contents(7, &formats, &test_images_dir());
 
         assert_eq!(result.contents.len(), 1);
         match &result.contents[0] {
@@ -413,7 +418,7 @@ fn test_images_dir() -> std::path::PathBuf {
         // 多文件 URL(按行 split)
         let data = b"file:///a.png\nfile:///b.png\nfile:///c.png";
         let formats = [text_row(uti::UTI_FILE_URL, data)];
-        let result = assemble_contents(&formats, &test_images_dir());
+        let result = assemble_contents(7, &formats, &test_images_dir());
 
         match &result.contents[0] {
             ClipboardContent::Files(paths) => assert_eq!(paths.len(), 3),
@@ -428,7 +433,7 @@ fn test_images_dir() -> std::path::PathBuf {
             text_row("com.apple.linkpresentation.metadata", b"noise"),
             text_row(uti::UTI_PLAIN_TEXT, "有效文本".as_bytes()),
         ];
-        let result = assemble_contents(&formats, &test_images_dir());
+        let result = assemble_contents(7, &formats, &test_images_dir());
 
         assert_eq!(result.contents.len(), 1, "噪音格式应跳过,只留 1 个");
         assert_eq!(result.title, "有效文本");
@@ -438,7 +443,7 @@ fn test_images_dir() -> std::path::PathBuf {
     fn assemble_image_missing_file() {
         // 图片格式但 file_path 指向不存在的文件 → image_read_error 有值 + contents 空
         let formats = [image_row(uti::UTI_PNG, "ab/nonexistent.png")];
-        let result = assemble_contents(&formats, &test_images_dir());
+        let result = assemble_contents(7, &formats, &test_images_dir());
 
         assert!(result.contents.is_empty(), "图片读盘失败 → contents 应空");
         assert!(result.image_read_error.is_some(), "应有图片读盘错误信息");
@@ -449,7 +454,7 @@ fn test_images_dir() -> std::path::PathBuf {
     #[test]
     fn assemble_empty_formats() {
         // 空格式列表 → 空结果
-        let result = assemble_contents(&[], &test_images_dir());
+        let result = assemble_contents(7, &[], &test_images_dir());
         assert!(result.contents.is_empty());
         assert!(result.title.is_empty());
         assert!(result.image_read_error.is_none());
@@ -462,7 +467,7 @@ fn test_images_dir() -> std::path::PathBuf {
             text_row(uti::UTI_PLAIN_TEXT, "文本内容".as_bytes()),
             text_row(uti::UTI_FILE_URL, b"file:///x.pdf"),
         ];
-        let result = assemble_contents(&formats, &test_images_dir());
+        let result = assemble_contents(7, &formats, &test_images_dir());
         assert_eq!(result.title, "文本内容", "title 取首个有效格式的值");
     }
 
@@ -470,7 +475,7 @@ fn test_images_dir() -> std::path::PathBuf {
     fn assemble_plain_text_invalid_utf8_is_skipped() {
         // 纯文本内容不是合法 UTF-8 → warn 日志 + 跳过,不推入 contents(不回填坏字节)
         let formats = [text_row(uti::UTI_PLAIN_TEXT, &[0xff, 0xfe, 0xfd])];
-        let result = assemble_contents(&formats, &test_images_dir());
+        let result = assemble_contents(7, &formats, &test_images_dir());
 
         assert!(result.contents.is_empty(), "非 UTF-8 纯文本应跳过,不进 contents");
         assert!(result.title.is_empty(), "跳过的格式不应贡献 title");
@@ -481,7 +486,7 @@ fn test_images_dir() -> std::path::PathBuf {
         // 纯文本 blob 为 NULL → warn 日志 + 跳过,不推入 contents
         // (不回填空白,与非 UTF-8 跳过同一口径)
         let formats: [items::FormatRow; 1] = [(uti::UTI_PLAIN_TEXT.to_string(), None, None)];
-        let result = assemble_contents(&formats, &test_images_dir());
+        let result = assemble_contents(7, &formats, &test_images_dir());
 
         assert!(result.contents.is_empty(), "NULL blob 纯文本应跳过,不进 contents");
         assert!(result.title.is_empty(), "跳过的格式不应贡献 title");
@@ -495,7 +500,7 @@ fn test_images_dir() -> std::path::PathBuf {
             (uti::UTI_PLAIN_TEXT.to_string(), None, None),
             text_row(uti::UTI_RTF, b"{\\rtf1 Hello}"),
         ];
-        let result = assemble_contents(&formats, &test_images_dir());
+        let result = assemble_contents(7, &formats, &test_images_dir());
 
         assert_eq!(result.contents.len(), 1, "NULL blob 纯文本应跳过,只留 RTF 1 个");
         match &result.contents[0] {
@@ -727,3 +732,8 @@ fn test_images_dir() -> std::path::PathBuf {
             "max_items=120 应用 120,而非默认 50"
         );
     }
+
+    /// 回填准备专项测试(正文缺失一律跳过 + ITEM_CONTENT_UNAVAILABLE),
+    /// 用例本体在 clipboard_copyback_tests.rs;挂成子模块以复用上面的私有助手。
+    #[path = "clipboard_copyback_tests.rs"]
+    mod copyback;

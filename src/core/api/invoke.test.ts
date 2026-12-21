@@ -150,19 +150,21 @@ function diffErrorCodes(rust: Record<string, string>, ts: Record<string, string>
 }
 
 describe('错误码两端镜像锁(error.rs codes ↔ InvokeErrorCode)', () => {
-  it('两端错误码集合相等(防空转:两端各 ≥9 个,必含 NOT_FOUND 与 ITEM_PINNED)', () => {
+  it('两端错误码集合相等(防空转:两端各 ≥10 个,必含 NOT_FOUND / ITEM_PINNED / ITEM_CONTENT_UNAVAILABLE)', () => {
     const rustSource = readFileSync(path.join(PROJECT_ROOT, 'src-tauri/src/error.rs'), 'utf-8')
     const tsSource = readFileSync(path.join(PROJECT_ROOT, 'src/core/api/invoke.ts'), 'utf-8')
     const rust = extractRustErrorCodes(rustSource)
     const ts = extractTsErrorCodes(tsSource)
 
     // 防空转:任一端抽不到码(空集合)时这里直接 fail,不许「空 == 空」蒙混
-    expect(Object.keys(rust).length).toBeGreaterThanOrEqual(9)
+    expect(Object.keys(rust).length).toBeGreaterThanOrEqual(10)
     expect(rust['NOT_FOUND']).toBe('NOT_FOUND')
     expect(rust['ITEM_PINNED']).toBe('ITEM_PINNED')
-    expect(Object.keys(ts).length).toBeGreaterThanOrEqual(9)
+    expect(rust['ITEM_CONTENT_UNAVAILABLE']).toBe('ITEM_CONTENT_UNAVAILABLE')
+    expect(Object.keys(ts).length).toBeGreaterThanOrEqual(10)
     expect(ts['NOT_FOUND']).toBe('NOT_FOUND')
     expect(ts['ITEM_PINNED']).toBe('ITEM_PINNED')
+    expect(ts['ITEM_CONTENT_UNAVAILABLE']).toBe('ITEM_CONTENT_UNAVAILABLE')
 
     expect(diffErrorCodes(rust, ts)).toBeNull()
   })
