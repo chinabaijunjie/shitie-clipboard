@@ -19,8 +19,10 @@ import {
   threeTextItems,
 } from '@/test/spotlightTestKit'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+
+import { SpotlightPanel } from '@components/SpotlightPanel'
 
 // listen mock:只捕获 clipboard://added 的回调(存进 fakeBackend.state.listenCallback,供用例手动触发后端 emit);
 // 其它事件名的注册照常返回注销函数。
@@ -48,21 +50,22 @@ vi.mock('@tauri-apps/api/core', () => ({
 beforeEach(resetFakeBackend)
 
 describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
-  // 钉住当前行为(体检 #1),现状,保持——给 TODO「全新启动无选中项」定案
-  // 从未选中(selectedId = null)时下标现算为 -1,加载完成后也不会自动选中。
-  it('列表加载完成后没有任何选中行(selectedId 为 null,预览区空态)', async () => {
+  // 新行为(列表非空而没有选中行时自动选中第 0 条):加载完成后第 0 行(「第一条」)带选中态,
+  // 右侧预览区显示它的内容,不再是空态文案「选择一条记录」。
+  it('列表加载完成后自动选中第 0 条(第一条),预览区显示它的内容而非空态', async () => {
     await renderLoadedPanel()
-    expect(selectedRowIndex()).toBe(-1)
-    expect(selectedRowTitle()).toBeNull()
-    // 3 行都渲染出来了,但没有一行带选中态
+    await waitFor(() => expect(selectedRowIndex()).toBe(0))
+    expect(selectedRowTitle()).toBe('第一条')
+    // 3 行都渲染出来了,第 0 行带选中态
     expect(document.querySelectorAll('li[data-index]')).toHaveLength(3)
-    // 预览区是空态(无选中 → selectedItem null)
-    expect(screen.getByText('选择一条记录')).toBeInTheDocument()
+    // 预览区显示第 0 条内容(列表行 + 预览各一次),空态文案消失
+    expect(screen.getAllByText('第一条')).toHaveLength(2)
+    expect(screen.queryByText('选择一条记录')).toBeNull()
   })
 
   // 新行为(WP-3,改写自体检 I1 现状例):搜索框聚焦时 ↓ / ↑ 导航生效——
   // 按 ↓ 先让输入框失焦(焦点交给列表,后续按键按非聚焦分支处理)、搜索词保留、
-  // 选中从无选中落到结果第 0 条;再 ↓ → 第 1 条;↑ → 回到第 0 条。
+  // 选中从第 0 条(搜索结果出来时已自动选中)移到第 1 条;↑ → 回到第 0 条。
   it('搜索框聚焦时按 ↓ / ↑:输入框失焦,搜索词保留,选中跟着移动', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
@@ -74,14 +77,11 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(document.activeElement).toBe(input)
     await user.keyboard('条')
     await screen.findByText('已加载全部 3 条') // 三条都命中「条」,搜索已生效
+    expect(selectedRowTitle()).toBe('第一条') // 结果第 0 行已自动选中
 
     await user.keyboard('{ArrowDown}')
     expect(document.activeElement).not.toBe(input) // 输入框失焦
     expect(input.value).toBe('条') // 搜索词保留
-    expect(selectedRowIndex()).toBe(0)
-    expect(selectedRowTitle()).toBe('第一条')
-
-    await user.keyboard('{ArrowDown}')
     expect(selectedRowIndex()).toBe(1)
     expect(selectedRowTitle()).toBe('第二条')
 
@@ -90,9 +90,9 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(selectedRowTitle()).toBe('第一条')
   })
 
-  // 新行为(WP-3):聚焦 + 无选中 + 回车 → 回填结果第 0 条并把它设为选中。
-  // 夹具打「第二」只剩一条(第二条 id=2)→ copy_back {id:2} 随后 hide_window(顺序钉死);选中落到第 0 行。
-  it('聚焦 + 无选中 + 回车:copy_back 收到结果第 0 条 id,随后 hide_window,该条被选中', async () => {
+  // 新行为(自动选中第 0 条,改写自原「聚焦 + 无选中 + 回车」):搜索结果出来后第 0 行已是选中行;
+  // 回车回填选中的那条 → copy_back {id:2} 随后 hide_window(顺序钉死);选中仍在第 0 行。
+  it('聚焦 + 搜索后第 0 行已是选中行 + 回车:copy_back 收到选中那条的 id,随后 hide_window', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
     await settleMountDebounce()
@@ -102,28 +102,29 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     await user.click(input)
     await user.keyboard('第二')
     await screen.findByText('已加载全部 1 条') // 只剩第二条
-    expect(selectedRowIndex()).toBe(-1) // 无选中
+    expect(selectedRowIndex()).toBe(0) // 第 0 行已是选中行
+    expect(selectedRowTitle()).toBe('第二条')
     fakeBackend.state.calls = []
 
     await user.keyboard('{Enter}')
     await waitFor(() => expect(callsOf('hide_window')).toHaveLength(1))
     expect(fakeBackend.state.calls.map((c) => c.cmd)).toEqual(['copy_back', 'hide_window'])
     expect(callsOf('copy_back')[0]?.args).toEqual({ id: 2 })
-    // 回填成功:该条前置(本就是唯一一条)+ 设为选中 → 第 0 行
+    // 回填成功:该条前置(本就是唯一一条)+ 选中仍在第 0 行
     expect(selectedRowIndex()).toBe(0)
     expect(selectedRowTitle()).toBe('第二条')
   })
 
   // 新行为(WP-3):聚焦前已选中一条且它在结果里 + 回车 → 回填的是选中的那条,不是第 0 条。
-  // 先 ↓↓ 选中「第二条」(id=2),再聚焦搜索框打「条」出 3 条结果(选中 id=2 仍在结果里),回车 → {id:2}。
+  // 加载后第 0 行已自动选中「第一条」,↓ 一次选中「第二条」(id=2);再聚焦搜索框打「条」出
+  // 3 条结果(选中 id=2 仍在结果里),回车 → {id:2}。
   it('聚焦前已选中一条且在结果里 + 回车:copy_back 收到选中那条的 id,不是第 0 条', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
     await settleMountDebounce()
     fakeBackend.state.calls = []
 
-    // 非聚焦 ↓↓ → 选中第 1 行(第二条)
-    await user.keyboard('{ArrowDown}')
+    // 非聚焦 ↓ → 从自动选中的第 0 行落到第 1 行(第二条)
     await user.keyboard('{ArrowDown}')
     expect(selectedRowTitle()).toBe('第二条')
 
@@ -176,9 +177,10 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(callsOf('toggle_pin')).toHaveLength(0)
   })
 
-  // 新行为(WP-3,修复计划点名的完整链路):聚焦 → 打「第二」→ ↓ → 回车 → 回填并隐藏。
-  // ↓ 先失焦并选中结果第 0 条(唯一一条:第二条 id=2);回车回填 → copy_back {id:2} 随后 hide_window。
-  it('完整链路:聚焦 → 打「第二」→ ↓ → 回车 → copy_back(结果第 0 条) 随后 hide_window', async () => {
+  // 新行为(自动选中第 0 条,改写自原完整链路):聚焦 → 打「条」出 3 条结果(第 0 行已自动选中
+  // 「第一条」)→ ↓ 失焦并把选中移到第 1 条(第二条)→ 回车回填 ↓ 之后选中的那条:
+  // copy_back {id:2} 随后 hide_window。
+  it('完整链路:聚焦 → 打「条」→ ↓ → 回车 → copy_back(↓ 之后选中的那条) 随后 hide_window', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
     await settleMountDebounce()
@@ -186,12 +188,13 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
 
     const input = getSearchInput()
     await user.click(input)
-    await user.keyboard('第二')
-    await screen.findByText('已加载全部 1 条')
+    await user.keyboard('条')
+    await screen.findByText('已加载全部 3 条')
+    expect(selectedRowTitle()).toBe('第一条') // 结果第 0 行已自动选中
 
     await user.keyboard('{ArrowDown}')
     expect(document.activeElement).not.toBe(input) // ↓ 已失焦
-    expect(selectedRowTitle()).toBe('第二条') // 选中结果第 0 条
+    expect(selectedRowTitle()).toBe('第二条') // ↓ 之后选中的是第 1 条,不是第 0 条
     fakeBackend.state.calls = []
 
     await user.keyboard('{Enter}')
@@ -244,15 +247,13 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
   })
 
   // 钉住当前行为(nextIndex 循环导航),现状,保持
-  // 起点是无选中(selectedId 为 null,下标现算得 -1):第一次 ↓ 落到 0,之后 0→1→2→0 循环;↑ 从 0 循环到 2
-  it('非聚焦 ↓ 从无选中(-1)落到第 0 条后 0→1→2→0 循环,↑ 从 0 循环到 2', async () => {
+  // 加载后已自动选中第 0 行:↓ 1→2→0 循环;↑ 从 0 循环到最后一行(2)
+  it('非聚焦 ↓ 从自动选中的第 0 行 1→2→0 循环,↑ 从 0 循环到最后一行', async () => {
     const user = userEvent.setup()
     await renderLoadedPanel()
-    expect(selectedRowIndex()).toBe(-1)
-
-    await user.keyboard('{ArrowDown}')
-    expect(selectedRowIndex()).toBe(0)
+    await waitFor(() => expect(selectedRowIndex()).toBe(0))
     expect(selectedRowTitle()).toBe('第一条')
+
     await user.keyboard('{ArrowDown}')
     expect(selectedRowIndex()).toBe(1)
     expect(selectedRowTitle()).toBe('第二条')
@@ -268,22 +269,30 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(selectedRowTitle()).toBe('第三条')
   })
 
-  // 钉住当前行为(回车回填),现状,保持
-  // 无选中(-1)时取不到条目早退,回车空转不调命令;有选中时 copy_back {id} → hide_window,顺序钉死
-  it('回车:无选中时空转不调命令;先 ↓ 选中后再按 → copy_back(选中 id) 随后 hide_window', async () => {
+  // 钉住当前行为(回车回填),现状,保持。两段:
+  // 夹具清空(列表为空)时取不到条目早退,回车空转不调命令;正常加载后第 0 行已自动选中,
+  // 不按方向键直接回车 → copy_back({id:1}) → hide_window,顺序钉死
+  it('回车:列表为空时空转不调命令;正常加载后直接按 → copy_back({id:1}) 随后 hide_window', async () => {
     const user = userEvent.setup()
+
+    // ── 列表为空:回车空转 ──
+    fakeBackend.state.items = []
+    const empty = render(<SpotlightPanel onOpenSettings={() => {}} />)
+    await screen.findByText('还没有复制记录') // 加载完成且列表为空
+    await settleMountDebounce() // 等挂载自带的 search('') 防抖走完再清日志
+    fakeBackend.state.calls = []
+    expect(selectedRowIndex()).toBe(-1) // 空列表没有选中行
+    await user.keyboard('{Enter}')
+    expect(fakeBackend.state.calls).toEqual([])
+    empty.unmount()
+
+    // ── 正常加载:不按方向键直接回车 → 回填自动选中的第 0 条 ──
+    fakeBackend.state.items = threeTextItems()
     await renderLoadedPanel()
     await settleMountDebounce()
     fakeBackend.state.calls = []
-
-    // 无选中时回车 → 空转
-    expect(selectedRowIndex()).toBe(-1)
-    await user.keyboard('{Enter}')
-    expect(fakeBackend.state.calls).toEqual([])
-
-    // 对照(防空转):先 ↓ 选中第 0 条,回车生效
-    await user.keyboard('{ArrowDown}')
-    expect(selectedRowIndex()).toBe(0)
+    await waitFor(() => expect(selectedRowIndex()).toBe(0))
+    expect(selectedRowTitle()).toBe('第一条')
     await user.keyboard('{Enter}')
     await waitFor(() => expect(callsOf('hide_window')).toHaveLength(1))
 
@@ -295,22 +304,17 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(selectedRowTitle()).toBe('第一条')
   })
 
-  // 钉住当前行为(⌫ / Delete 删除),WP-1 前端轮拦置顶条、WP-2 起删除后选中「删除前下面那条」
-  // 无选中(null)时取不到条目早退,删除键空转;删第 0 条时邻居恰是原下一条 → 本例结论不变
-  it('⌫ 与 Delete:无选中空转;选中后都调 delete_item({id}),列表少一条,选中保持同下标(落到原下一条)', async () => {
+  // 钉住当前行为(⌫ / Delete 删除),WP-1 前端轮拦置顶条、WP-2 起删除后选中「删除前下面那条」:
+  // 加载后第 0 行已自动选中,直接 ⌫ / Delete → 都调 delete_item({id:1}),列表少一条,
+  // 选中的是新的第 0 行(原第 1 条「第二条」,邻居恰是原下一条)。
+  it('⌫ 与 Delete:加载后直接按都调 delete_item({id:1}),列表少一条,选中的是新的第 0 行(第二条)', async () => {
     const user = userEvent.setup()
 
     // ── Backspace ──
     const first = await renderLoadedPanel()
     await settleMountDebounce()
     fakeBackend.state.calls = []
-    // 无选中时按 ⌫ → 空转
-    expect(selectedRowIndex()).toBe(-1)
-    await user.keyboard('{Backspace}')
-    expect(fakeBackend.state.calls).toEqual([])
-
-    // 对照(防空转):先 ↓ 选中第 0 条再 ⌫ → 生效
-    await user.keyboard('{ArrowDown}')
+    expect(selectedRowIndex()).toBe(0)
     expect(selectedRowTitle()).toBe('第一条')
     await user.keyboard('{Backspace}')
     await waitFor(() => expect(callsOf('delete_item')).toHaveLength(1))
@@ -323,8 +327,8 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     // ── Delete(重置夹具重渲染,两键互不依赖)──
     fakeBackend.state.items = threeTextItems()
     await renderLoadedPanel()
+    await settleMountDebounce()
     fakeBackend.state.calls = []
-    await user.keyboard('{ArrowDown}')
     expect(selectedRowTitle()).toBe('第一条')
     await user.keyboard('{Delete}')
     await waitFor(() => expect(callsOf('delete_item')).toHaveLength(1))
@@ -344,8 +348,7 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     await settleMountDebounce()
     fakeBackend.state.calls = []
 
-    // 选中下标 1(第二条):从无选中 null 起按两次 ↓(null → 0 → 1)
-    await user.keyboard('{ArrowDown}')
+    // 选中下标 1(第二条):加载后第 0 行已自动选中,↓ 一次落到第 1 行
     await user.keyboard('{ArrowDown}')
     expect(selectedRowTitle()).toBe('第二条')
 

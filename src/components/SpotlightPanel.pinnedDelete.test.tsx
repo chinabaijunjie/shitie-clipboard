@@ -58,8 +58,7 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
     await settleMountDebounce()
     fakeBackend.state.calls = []
 
-    // 从无选中 -1 按 ↓ 选中第 0 行(置顶条;假后端 sorted() 置顶优先)
-    await user.keyboard('{ArrowDown}')
+    // 加载后第 0 行已自动选中(置顶条;假后端 sorted() 置顶优先)
     expect(selectedRowTitle()).toBe('置顶甲')
 
     await user.keyboard('{Backspace}')
@@ -80,7 +79,7 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
     await settleMountDebounce()
     fakeBackend.state.calls = []
 
-    await user.keyboard('{ArrowDown}')
+    // 加载后第 0 行(置顶条)已自动选中
     expect(selectedRowTitle()).toBe('置顶甲')
 
     await user.keyboard('{Delete}')
@@ -97,7 +96,7 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
     await settleMountDebounce()
     fakeBackend.state.calls = []
 
-    await user.keyboard('{ArrowDown}')
+    // 加载后第 0 行(第一条)已自动选中
     expect(selectedRowTitle()).toBe('第一条')
 
     // 假后端下一次 delete_item 以真实 InvokeError 拒绝(模拟存储层兜底拦下置顶删除)
@@ -124,8 +123,7 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
     await settleMountDebounce()
     fakeBackend.state.calls = []
 
-    // 选中第 0 行 = 置顶甲
-    await user.keyboard('{ArrowDown}')
+    // 加载后第 0 行已自动选中 = 置顶甲
     expect(selectedRowTitle()).toBe('置顶甲')
 
     // P → toggle_pin 取消置顶;重排为 [普通乙, 普通丙, 置顶甲],选中跟随 id1 → 仍是「置顶甲」(第 2 行)
@@ -148,7 +146,7 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
     await settleMountDebounce()
     fakeBackend.state.calls = []
 
-    await user.keyboard('{ArrowDown}')
+    // 加载后第 0 行(第一条)已自动选中
     expect(selectedRowTitle()).toBe('第一条')
 
     fakeBackend.state.nextDeleteError = new InvokeError('INTERNAL_ERROR', '后端炸了')
@@ -169,13 +167,12 @@ describe('SpotlightPanel 置顶条目不可删除(新行为,WP-1 前端轮)', ()
     await renderLoadedPanel()
     await settleMountDebounce()
 
-    // 错误 A(t≈0):置顶条目按 ⌫ → 前端预判的置顶提示
-    await user.keyboard('{ArrowDown}')
+    // 错误 A(t≈0):置顶条目按 ⌫ → 前端预判的置顶提示(加载后第 0 行已自动选中置顶甲)
     expect(selectedRowTitle()).toBe('置顶甲')
     await user.keyboard('{Backspace}')
     expect(screen.getByText('置顶条目不能删除，先按 P 取消置顶')).toBeInTheDocument()
 
-    // 隔 1 秒(远小于 3 秒)触发错误 B:换一条文案
+    // 隔 1 秒(远小于 3 秒)触发错误 B:↓ 移到第 1 行(普通乙),换一条文案
     await new Promise((resolve) => setTimeout(resolve, 1000))
     await user.keyboard('{ArrowDown}')
     expect(selectedRowTitle()).toBe('普通乙')

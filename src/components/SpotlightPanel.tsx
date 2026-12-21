@@ -228,12 +228,11 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     return () => window.clearTimeout(handle)
   }, [searchText, search])
 
-  // 列表被整体换掉之后(搜索/筛选/清除搜索/重新加载)的选中回落(WP-2):
-  // 选中的 id 还在新列表 → 不动;不在且列表非空 → 落到新列表第 0 条;列表为空 → id 原样留着
-  // (此刻没有选中行,等列表回来再按本规则判)。null(从未选中)不受影响。
+  // 列表被整体换掉之后(搜索/筛选/清除搜索/重新加载/首次加载)的选中回落:
+  // 列表非空 且 当前没有选中行(selectedId 为 null,或选中的 id 不在新列表)→ 选中第 0 条;
+  // 选中的 id 还在新列表 → 不动;列表为空 → 选中状态原样留着(此刻没有选中行,等列表回来再按本规则判)。
   // 删除不走这里:删除的选中跟随由 handleDelete 在删除前取好的邻居负责。
   useEffect(() => {
-    if (selectedId === null) return
     if (selectedIndex >= 0) return
     if (items.length === 0) return
     setSelectedId(items[0].id)

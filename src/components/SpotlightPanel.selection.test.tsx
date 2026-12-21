@@ -57,7 +57,7 @@ describe('SpotlightPanel 选中跟随(WP-2:选中状态为条目 id)', () => {
     await settleMountDebounce()
     fakeBackend.state.calls = []
 
-    await user.keyboard('{ArrowDown}')
+    // 加载后第 0 行已自动选中「第一条」,↓ 一次落到第 1 行(第二条)
     await user.keyboard('{ArrowDown}')
     expect(selectedRowTitle()).toBe('第二条')
 
@@ -76,7 +76,7 @@ describe('SpotlightPanel 选中跟随(WP-2:选中状态为条目 id)', () => {
     await settleMountDebounce()
     fakeBackend.state.calls = []
 
-    await user.keyboard('{ArrowDown}')
+    // 加载后第 0 行已自动选中,↓↓ 落到第 2 行(第三条)
     await user.keyboard('{ArrowDown}')
     await user.keyboard('{ArrowDown}')
     expect(selectedRowTitle()).toBe('第三条')
@@ -110,12 +110,11 @@ describe('SpotlightPanel 选中跟随(WP-2:选中状态为条目 id)', () => {
 
   // 新行为(WP-2)N4:来了新条目(listen 捕获回调后 act 手动触发)→ 新条目插到顶部,选中仍是原条目(下移一行)。
   it('选中第一条后后端推来新条目:新条目插到顶部,选中的仍是原条目(下移到第 1 行)', async () => {
-    const user = userEvent.setup()
     await renderLoadedPanel()
     await settleMountDebounce()
     fakeBackend.state.calls = []
 
-    await user.keyboard('{ArrowDown}')
+    // 加载后第 0 行已自动选中「第一条」
     expect(selectedRowTitle()).toBe('第一条')
 
     act(() => {
@@ -127,6 +126,35 @@ describe('SpotlightPanel 选中跟随(WP-2:选中状态为条目 id)', () => {
     expect(screen.getByText('新来条目', { selector: 'li span' })).toBeInTheDocument()
     expect(selectedRowIndex()).toBe(1)
     expect(selectedRowTitle()).toBe('第一条')
+  })
+
+  // 新行为(列表非空而没有选中行时自动选中第 0 条):删空列表后(handleDelete 邻居为 null →
+  // selectedId 回 null,空列表不触发自动选中)后端推来新条目 → 列表非空且没有选中行 →
+  // 自动选中第 0 条(新条目)。
+  it('列表删空后后端推来新条目:新条目在第 0 行且它是选中行', async () => {
+    const user = userEvent.setup()
+    fakeBackend.state.items = [makeItem(7, '独苗', { lastCopiedAt: 1728800000300 })]
+    await renderLoadedPanel(1)
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    // 加载后第 0 行已自动选中(独苗),直接 ⌫ 删空
+    expect(selectedRowTitle()).toBe('独苗')
+    await user.keyboard('{Backspace}')
+    await waitFor(() => expect(callsOf('delete_item')).toHaveLength(1))
+    await waitFor(() => expect(selectedRowIndex()).toBe(-1)) // 删空:没有选中行
+    expect(document.querySelectorAll('li[data-index]')).toHaveLength(0)
+
+    // 后端推来新条目:新条目在第 0 行,且它是选中行
+    act(() => {
+      fakeBackend.state.listenCallback?.({
+        payload: makeItem(9, '新来条目', { lastCopiedAt: 1728800000900 }),
+      })
+    })
+    await waitFor(() => expect(document.querySelectorAll('li[data-index]')).toHaveLength(1))
+    expect(screen.getByText('新来条目', { selector: 'li span' })).toBeInTheDocument()
+    expect(selectedRowIndex()).toBe(0)
+    expect(selectedRowTitle()).toBe('新来条目')
   })
 
   // 新行为(WP-2)N5:搜索结果里没有选中条目 → 选中落到结果第 0 条(既定口径)。
@@ -141,7 +169,7 @@ describe('SpotlightPanel 选中跟随(WP-2:选中状态为条目 id)', () => {
     await renderLoadedPanel()
     await settleMountDebounce()
 
-    await user.keyboard('{ArrowDown}')
+    // 加载后第 0 行已自动选中,↓ 一次落到第 1 行(安卓手机)
     await user.keyboard('{ArrowDown}')
     expect(selectedRowTitle()).toBe('安卓手机')
 
@@ -163,7 +191,7 @@ describe('SpotlightPanel 选中跟随(WP-2:选中状态为条目 id)', () => {
     await renderLoadedPanel()
     await settleMountDebounce()
 
-    await user.keyboard('{ArrowDown}')
+    // 加载后第 0 行已自动选中,↓↓ 落到第 2 行(苹果平板)
     await user.keyboard('{ArrowDown}')
     await user.keyboard('{ArrowDown}')
     expect(selectedRowTitle()).toBe('苹果平板')
@@ -177,7 +205,7 @@ describe('SpotlightPanel 选中跟随(WP-2:选中状态为条目 id)', () => {
 
   // 新行为(WP-2)N7:点筛选标签三段。夹具 [文字甲(text), 图片乙(image), 文字丙(text)],
   // 筛选口径与真实后端一致(kinds 过滤)。每段独立渲染,互不共享 kindFilter。
-  it('点筛选标签:选中条目能通过筛选则保持;通不过或从未选中则落筛选结果第 0 条', async () => {
+  it('点筛选标签:选中条目能通过筛选则保持;通不过或无选中行(空态)则落筛选结果第 0 条', async () => {
     const user = userEvent.setup()
     const mixedKinds = () => [
       makeItem(1, '文字甲', { lastCopiedAt: 1728800000300 }),
@@ -189,7 +217,7 @@ describe('SpotlightPanel 选中跟随(WP-2:选中状态为条目 id)', () => {
     fakeBackend.state.items = mixedKinds()
     const s1 = await renderLoadedPanel()
     await settleMountDebounce()
-    await user.keyboard('{ArrowDown}')
+    // 加载后第 0 行已自动选中(文字甲)
     expect(selectedRowTitle()).toBe('文字甲')
     await user.click(screen.getByRole('button', { name: '文字' }))
     await screen.findByText('已加载全部 2 条')
@@ -201,7 +229,7 @@ describe('SpotlightPanel 选中跟随(WP-2:选中状态为条目 id)', () => {
     fakeBackend.state.items = mixedKinds()
     const s2 = await renderLoadedPanel()
     await settleMountDebounce()
-    await user.keyboard('{ArrowDown}')
+    // 加载后第 0 行已自动选中,↓↓ 落到第 2 行(文字丙)
     await user.keyboard('{ArrowDown}')
     await user.keyboard('{ArrowDown}')
     expect(selectedRowTitle()).toBe('文字丙')
@@ -211,12 +239,19 @@ describe('SpotlightPanel 选中跟随(WP-2:选中状态为条目 id)', () => {
     expect(selectedRowTitle()).toBe('图片乙')
     s2.unmount()
 
-    // ── 段3:从未选中时点「图片」→ 选中筛选结果第 0 条 ──
+    // ── 段3(可达等价场景):「从未选中」在加载后已构造不出来,改走空态 ——
+    // 搜索 0 结果把列表行清空(选中 id 原样保留)→ 点「图片」标签时 items 为空,
+    // setSelectedId(items[0]?.id ?? null) 落成 null → 清空搜索后「图片」筛选结果非空到达,
+    // 没有选中行 → 自动选中筛选结果第 0 条(图片乙)。
     fakeBackend.state.items = mixedKinds()
     await renderLoadedPanel()
     await settleMountDebounce()
-    expect(selectedRowIndex()).toBe(-1)
-    await user.click(screen.getByRole('button', { name: '图片' }))
+    const input = getSearchInput()
+    await user.click(input)
+    await user.keyboard('不存在的词')
+    await screen.findByText('0 条结果') // 列表行被清空,backend 夹具仍在
+    await user.click(screen.getByRole('button', { name: '图片' })) // items 空 → selectedId 置 null
+    await user.clear(input) // 清空搜索 → list_items kinds=['图片'] → [图片乙] 到达
     await screen.findByText('已加载全部 1 条')
     expect(selectedRowIndex()).toBe(0)
     expect(selectedRowTitle()).toBe('图片乙')
@@ -229,7 +264,7 @@ describe('SpotlightPanel 选中跟随(WP-2:选中状态为条目 id)', () => {
     await renderLoadedPanel()
     await settleMountDebounce()
 
-    await user.keyboard('{ArrowDown}')
+    // 加载后第 0 行已自动选中,↓ 一次落到第 1 行(第二条)
     await user.keyboard('{ArrowDown}')
     expect(selectedRowTitle()).toBe('第二条')
 
