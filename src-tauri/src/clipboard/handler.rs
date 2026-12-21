@@ -29,6 +29,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::clipboard::capture::{self, CaptureDecision};
 use crate::clipboard::filter;
 use crate::clipboard::title;
+use crate::models::ContentKind;
 use crate::settings::Settings;
 use crate::storage::items::{self, FormatInput};
 
@@ -115,6 +116,17 @@ fn read_cleanup_limits(settings: &Mutex<Settings>) -> (i64, i64, i64) {
     read_settings_or(settings, "自动清理上限", (0, 0, 0), |s| {
         (s.retention_days, s.max_storage_mb, s.max_items)
     })
+}
+
+/// 捕获日志那一行:只写类别和标题的字符数,不写内容——
+/// 内容可能敏感,而日志文件会长期留在磁盘上。
+fn capture_log_line(id: i64, kind: ContentKind, title: &str) -> String {
+    format!(
+        "[clipboard] 捕获: id={} kind={:?} 标题字符数={}",
+        id,
+        kind,
+        title.chars().count()
+    )
 }
 
 /// 剪贴板变化处理器。
@@ -242,12 +254,7 @@ impl ClipboardHandler for ClipboardChangeHandler {
         ) {
             Ok(item) => {
                 // insert_or_update_multi 已通过 fill_image_fields 把 thumb_path 填为绝对路径
-                log::info!(
-                    "[clipboard] 捕获: id={} kind={:?} title={:?}",
-                    item.id,
-                    item.content_kind,
-                    item.title.chars().take(30).collect::<String>()
-                );
+                log::info!("{}", capture_log_line(item.id, item.content_kind, &item.title));
                 if let Err(e) = self.app.emit(CLIPBOARD_ADDED_EVENT, &item) {
                     log::warn!("[clipboard] emit 前端失败: {e}");
                 }
@@ -450,5 +457,33 @@ mod tests {
             !sensitive_filter_enabled(Some(&mutex)),
             "健康锁应读到设置真实值 false,而不是兜底值"
         );
+    }
+
+    // ===== capture_log_line 测试(日志文件长期留在磁盘上,里面不能出现用户内容) =====
+
+    #[test]
+    fn capture_log_line_does_not_leak_title_content() {
+        // 标题可能敏感:日志行只写长度和类别,不能出现标题的任何片段
+        let line = capture_log_line(7, ContentKind::Text, "我的银行卡密码是 123456");
+        assert!(!line.contains("银行卡"), "日志行不应含标题片段「银行卡」: {line}");
+        assert!(!line.contains("123456"), "日志行不应含标题片段「123456」: {line}");
+    }
+
+    #[test]
+    fn capture_log_line_counts_chars_not_bytes() {
+        // 「标题字符数」按字符数算,不是 UTF-8 字节数:3 个汉字 → 3(字节是 9)
+        let cn = capture_log_line(1, ContentKind::Text, "三个字");
+        assert!(cn.contains("标题字符数=3"), "中文应按字符数计数: {cn}");
+        // emoji 也是 1 个字符
+        let emoji = capture_log_line(1, ContentKind::Text, "🎉");
+        assert!(emoji.contains("标题字符数=1"), "emoji 应算 1 个字符: {emoji}");
+    }
+
+    #[test]
+    fn capture_log_line_includes_id_and_kind() {
+        // 排障要能定位到条目和类型:行里必须带 id 和内容类别
+        let line = capture_log_line(7, ContentKind::Text, "任意标题");
+        assert!(line.contains("id=7"), "日志行应含条目 id: {line}");
+        assert!(line.contains("kind=Text"), "日志行应含内容类别: {line}");
     }
 }

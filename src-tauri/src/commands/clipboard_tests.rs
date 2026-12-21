@@ -510,41 +510,6 @@ fn test_images_dir() -> std::path::PathBuf {
         assert!(result.title.is_empty(), "跳过的纯文本不应贡献 title");
     }
 
-    // ===== truncate_chars 测试(v2.0.1 崩溃修复回归) =====
-
-    /// 回归用例:v2.0.0 的 `&s[..40]` 在此输入上 panic(32 个汉字 = 96 字节,
-    /// 字节 40 落在第 14 个汉字中间,非 UTF-8 字符边界)。
-    /// 字符数不足 n 时按实际长度返回(32 < 40,不截断也不补齐)。
-    #[test]
-    fn truncate_chars_multibyte_never_panics() {
-        let title = "生成的彩条图比真实视频帧好认真实标题测试数据一二三四五六七八九十";
-        let preview = truncate_chars(title, 40);
-        assert_eq!(preview.chars().count(), 32);
-        assert_eq!(preview, title, "不足 n 个字符时原样返回");
-    }
-
-    /// 字符数超过 n 时截到恰好 n 个字符(>14 字纯中文,触发 v2.0.0 崩溃的长度区间)。
-    #[test]
-    fn truncate_chars_truncates_to_n_chars() {
-        let title = "拾贴".repeat(25); // 50 个汉字 = 150 字节
-        let preview = truncate_chars(&title, 40);
-        assert_eq!(preview.chars().count(), 40);
-        assert!(title.starts_with(&preview), "截断结果应是原串前缀");
-    }
-
-    #[test]
-    fn truncate_chars_edge_cases() {
-        // 短串原样返回(不足 n 个字符,不补不报错)
-        assert_eq!(truncate_chars("短标题", 40), "短标题");
-        assert_eq!(truncate_chars("", 40), "");
-        // n=0
-        assert_eq!(truncate_chars("任意", 0), "");
-        // 4 字节 emoji 切边界同样安全
-        assert_eq!(truncate_chars("🎉🎉🎉🎉", 2), "🎉🎉");
-        // ASCII 与中文按同等字符数计数(真实标题常见形态)
-        assert_eq!(truncate_chars("abc拾贴拾贴", 4), "abc拾");
-    }
-
     // ===== update_last_copied_at 测试 =====
 
     #[test]

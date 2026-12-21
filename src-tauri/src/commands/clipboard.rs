@@ -130,15 +130,6 @@ pub fn get_item_text_with_conn(conn: &Connection, id: i64) -> Result<String, App
     Err(AppError::new(codes::NOT_FOUND, format!("条目 {id} 无文本格式")))
 }
 
-/// 日志预览用安全截断:按**字符数**取前 `n` 个字符。
-///
-/// ⚠️ 禁止改回 `&s[..n]` 字节切片:UTF-8 多字节字符(中文 3 字节/emoji 4 字节)的
-/// 第 n 字节可能落在字符中间,切片直接 panic。v2.0.0 曾因此在 copy_back 崩溃
-/// (纯中文标题 ≥14 字即触发,主线程 panic → 进程 abort,用户机四份崩溃报告同签名)。
-fn truncate_chars(s: &str, n: usize) -> String {
-    s.chars().take(n).collect()
-}
-
 /// 执行一次自身写入:先置标志,action 失败时把标志清回去。
 ///
 /// 标志必须在写剪贴板**之前**置位(监听线程轮询到变化时消费它),所以失败只能在事后清;
@@ -195,7 +186,7 @@ pub fn prepare_copy_back(
     // 组装 Vec<ClipboardContent>(纯函数,可单测)
     let assembled = assemble_contents(id, &formats, images_dir);
 
-    // 诊断日志:回填了哪些格式(排障关键)
+    // 诊断日志:回填了哪些格式(排障关键);不写标题:日志里不留内容
     let format_summary: Vec<&str> = assembled.contents.iter().map(|c| match c {
         ClipboardContent::Text(_) => "Text",
         ClipboardContent::Rtf(_) => "Rtf",
@@ -204,8 +195,7 @@ pub fn prepare_copy_back(
         ClipboardContent::Files(_) => "Files",
         ClipboardContent::Other(_, _) => "Other",
     }).collect();
-    log::info!("[copy_back] 条目 {} 回填格式: {:?}, 标题: {:?}",
-        id, format_summary, &truncate_chars(&assembled.title, 40));
+    log::info!("[copy_back] 条目 {} 回填格式: {:?}", id, format_summary);
 
     if assembled.contents.is_empty() {
         // 组装后无内容 → 独立错误码 + 可照着做的提示,不再笼统报「写剪贴板失败」;

@@ -165,6 +165,8 @@ pub fn run() {
             app.handle().plugin(
                 tauri_plugin_log::Builder::default()
                     .level(log::LevelFilter::Info)
+                    // 时间戳用本地时间:插件默认 UTC,日志里的时间和日期会差好几个小时,排障时容易看错
+                    .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
                     .build(),
             )?;
 
