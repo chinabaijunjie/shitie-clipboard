@@ -9,12 +9,20 @@ use super::*;
         let conn = init_db_in_memory().expect("内存 DB");
         let dir = test_images_dir();
         items::insert_or_update(&conn, "第一条", &dir).unwrap();
-        // 每条插入间隔 sleep,确保 last_copied_at 毫秒级时间戳递增
-        // (否则同毫秒插入导致 DESC 排序不确定)
-        std::thread::sleep(std::time::Duration::from_millis(10));
         items::insert_or_update(&conn, "第二条", &dir).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(10));
         items::insert_or_update(&conn, "第三条", &dir).unwrap();
+        // 排序不依赖墙钟:三条的 last_copied_at 固定成 1000/2000/3000(带数字的字面量,
+        // 按标题定位,断言各恰好命中 1 行);
+        // update_last_copied_at 写的是真实时钟(当前纪元毫秒),必然大于 3000
+        for (title, ts) in [("第一条", 1000), ("第二条", 2000), ("第三条", 3000)] {
+            let updated = conn
+                .execute(
+                    "UPDATE clipboard_items SET last_copied_at = ?1 WHERE title = ?2",
+                    rusqlite::params![ts, title],
+                )
+                .unwrap();
+            assert_eq!(updated, 1, "按标题 {title} 固定 last_copied_at 应恰好命中 1 行");
+        }
         conn
     }
 
@@ -40,12 +48,19 @@ fn search_items_with_conn(
 }
 
 fn test_images_dir() -> std::path::PathBuf {
+        // 目录名带进程号 + 纳秒时间戳 + 进程内自增序号:并行/循环跑测试不撞临时目录
+        use std::sync::atomic::AtomicU64;
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "clipboard-cmd-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            "clipboard-cmd-test-{}-{}-{}",
+            std::process::id(),
+            nanos,
+            seq
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -113,6 +128,37 @@ fn test_images_dir() -> std::path::PathBuf {
             .err()
             .expect("不存在的 id 应返回 Err");
         assert_eq!(err.code, codes::NOT_FOUND);
+    }
+
+    #[test]
+    fn prepare_copy_back_with_only_null_blob_plain_text_returns_write_failed() {
+        // 条目只有一行 data_blob=NULL 的纯文本格式 → 组装后无可回填内容 →
+        // CLIPBOARD_WRITE_FAILED「无可回填的格式」
+        // (当前入库路径产不出 NULL blob,这里手工 INSERT 构造该形态)
+        let conn = init_db_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO clipboard_items (first_copied_at, last_copied_at, title) \
+             VALUES (1, 1, 'NULL blob 条目')",
+            [],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO clipboard_formats (item_id, uti, data_blob, size) \
+             VALUES (?1, ?2, NULL, 0)",
+            rusqlite::params![id, uti::UTI_PLAIN_TEXT],
+        )
+        .unwrap();
+
+        let err = prepare_copy_back(&conn, id, &test_images_dir())
+            .err()
+            .expect("只有 NULL blob 纯文本应返回 Err");
+        assert_eq!(err.code, codes::CLIPBOARD_WRITE_FAILED);
+        assert!(
+            err.message.contains("无可回填的格式"),
+            "message 应含「无可回填的格式」,实际: {}",
+            err.message
+        );
     }
 
     // ============================================================
@@ -431,18 +477,32 @@ fn test_images_dir() -> std::path::PathBuf {
     }
 
     #[test]
-    fn assemble_plain_text_null_blob_yields_empty_text() {
-        // 已知缺口:纯文本 blob 为 NULL → 仍推入 Text("")(可能回填出空白);
-        // 是否改成「跳过这个格式」尚未决定,此用例守护当前行为,决定变更时需同步改此用例
+    fn assemble_plain_text_null_blob_is_skipped() {
+        // 纯文本 blob 为 NULL → warn 日志 + 跳过,不推入 contents
+        // (不回填空白,与非 UTF-8 跳过同一口径)
         let formats: [items::FormatRow; 1] = [(uti::UTI_PLAIN_TEXT.to_string(), None, None)];
         let result = assemble_contents(&formats, &test_images_dir());
 
-        assert_eq!(result.contents.len(), 1, "NULL blob 应恰好产出 1 个 content");
+        assert!(result.contents.is_empty(), "NULL blob 纯文本应跳过,不进 contents");
+        assert!(result.title.is_empty(), "跳过的格式不应贡献 title");
+    }
+
+    #[test]
+    fn assemble_plain_text_null_blob_with_valid_rtf_keeps_rtf_only() {
+        // 一行 NULL blob 的纯文本 + 一行合法 RTF → 纯文本跳过,contents 恰好 1 个(Rtf);
+        // 跳过的纯文本不贡献 title(RTF 格式本身也不产 title)
+        let formats: [items::FormatRow; 2] = [
+            (uti::UTI_PLAIN_TEXT.to_string(), None, None),
+            text_row(uti::UTI_RTF, b"{\\rtf1 Hello}"),
+        ];
+        let result = assemble_contents(&formats, &test_images_dir());
+
+        assert_eq!(result.contents.len(), 1, "NULL blob 纯文本应跳过,只留 RTF 1 个");
         match &result.contents[0] {
-            ClipboardContent::Text(t) => assert_eq!(t, "", "应为空串文本"),
-            _ => panic!("NULL blob 应产出 Text 变体"),
+            ClipboardContent::Rtf(s) => assert_eq!(s, "{\\rtf1 Hello}", "应保留 RTF 内容"),
+            _ => panic!("应保留 Rtf 变体"),
         }
-        assert!(result.title.is_empty(), "空文本不改变 title(原行为 title 保持空串)");
+        assert!(result.title.is_empty(), "跳过的纯文本不应贡献 title");
     }
 
     // ===== truncate_chars 测试(v2.0.1 崩溃修复回归) =====
@@ -552,9 +612,6 @@ fn test_images_dir() -> std::path::PathBuf {
         let before = list_items_with_conn(&conn, 50, &dir, None).unwrap();
         assert_eq!(before[0].title, "第三条");
         let first_id = before[2].id; // 第一条(最旧)
-
-        // 等过最后一条插入的毫秒时间戳再收尾,避免更新值与第三条同毫秒打平(排序不确定)
-        std::thread::sleep(std::time::Duration::from_millis(15));
 
         let title = finish_copy_back(&conn, first_id, "第一条".to_string());
 

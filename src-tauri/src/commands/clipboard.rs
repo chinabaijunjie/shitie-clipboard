@@ -330,7 +330,7 @@ fn assemble_contents(
 }
 
 /// title 仍为空时,用第一个有效纯文本的内容补 title(title 取第一个有效纯文本)。
-/// NULL blob 产出的空文本同样会到这里:对空 title 赋空串,无可观察变化。
+/// `Some(空字节)` 解出的空文本同样会到这里:对空 title 赋空串,无可观察变化。
 fn take_text_title(title: &mut String, content: &ClipboardContent) {
     if !title.is_empty() {
         return;
@@ -342,9 +342,9 @@ fn take_text_title(title: &mut String, content: &ClipboardContent) {
 
 /// 纯文本格式行 → Text 内容。
 ///
-/// - 合法 UTF-8 → `Some(Text(text))`
-/// - blob 为 NULL → `Some(Text(空串))`(已知缺口:可能回填出空白,行为保持不变;
-///   是否改成跳过该格式尚未决定)
+/// - 合法 UTF-8 → `Some(Text(text))`(空字节串也是合法 UTF-8 → 空文本)
+/// - blob 为 NULL → `None`(跳过该格式,不回填;warn 只写 uti,不写内容——内容可能敏感;
+///   与非 UTF-8 跳过同一口径,避免把剪贴板回填成空白)
 /// - 非 UTF-8 → `None`(跳过该格式,不回填坏字节;warn 只写 uti/字节数/错误位置,
 ///   不写内容本身——内容可能敏感)
 fn plain_text_content(uti: &str, blob: &Option<Vec<u8>>) -> Option<ClipboardContent> {
@@ -362,8 +362,8 @@ fn plain_text_content(uti: &str, blob: &Option<Vec<u8>>) -> Option<ClipboardCont
             }
         },
         None => {
-            log::warn!("[copy_back] 纯文本格式 {} blob 为 NULL,按空文本回填", uti);
-            Some(ClipboardContent::Text(String::new()))
+            log::warn!("[copy_back] 纯文本格式 {} blob 为 NULL,跳过不回填", uti);
+            None
         }
     }
 }
