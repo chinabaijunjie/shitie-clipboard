@@ -21,10 +21,10 @@ import { call, fetchShortcutStatus, InvokeError, InvokeErrorCode } from '@core/a
 import { TAURI_EVENTS } from '@core/events'
 import { hideWindow } from '@core/window'
 import { APP_VERSION } from '@core/constants'
-import { cn } from '@lib/utils'
+import { cn, toErrorMessage } from '@lib/utils'
 import { useClipboardItems } from '@hooks/useClipboardItems'
 import { useTauriEvent } from '@hooks/useTauriEvent'
-import { useWatcherStopped } from '@hooks/useWatcherStopped'
+import { useWatcherListenFailed, useWatcherStopped } from '@hooks/useWatcherStopped'
 import { useItemFullText } from '@hooks/useItemFullText'
 import { ClipboardList } from '@components/ClipboardList'
 import { ItemPreviewPanel } from '@components/ItemPreviewPanel'
@@ -56,7 +56,7 @@ export const EVENTS_FAILED_LABEL = '事件监听失败，请重启应用'
  * - watcherStopped 为真 → stopped(监听已停止),优先于一切探活状态:
  *   应用还活着但复制不再进历史,这比探活结果更需要被看到
  * - eventsBroken 为真 → events:新复制的内容不会实时出现,用户必须知道
- * - shortcut 为 'failed'(后端报告快捷键没注册成功)→ shortcut,优先于探活结果、仅次于监听已停止:
+ * - shortcut 为 'failed'(后端报告快捷键没注册成功)→ shortcut,优先于探活结果、仅次于监听已停止与事件监听失败:
  *   用户按快捷键面板不出来,这比「后端就绪」更需要被看到
  * - 否则按探活结果:ready「后端就绪」/ checking「连接中…」/ timeout「连接超时」(文案沿用现状)
  */
@@ -133,12 +133,12 @@ function StatusIndicatorView({
         >
           <span
             className="h-[7px] w-[7px] rounded-full"
-            style={{ backgroundColor: '#e8c87a' }}
+            style={{ backgroundColor: 'var(--badge-gold)' }}
           />
           <span
             className="whitespace-nowrap text-[10px]"
             role="status"
-            style={{ color: '#e8c87a' }}
+            style={{ color: 'var(--badge-gold)' }}
           >
             {status.label}
           </span>
@@ -151,13 +151,13 @@ function StatusIndicatorView({
         <>
           <span
             className="h-[7px] w-[7px] rounded-full"
-            style={{ backgroundColor: '#e8c87a' }}
+            style={{ backgroundColor: 'var(--badge-gold)' }}
             title={status.label}
           />
           <span
             className="whitespace-nowrap text-[10px]"
             role="status"
-            style={{ color: '#e8c87a' }}
+            style={{ color: 'var(--badge-gold)' }}
             title={status.label}
           >
             {status.label}
@@ -169,6 +169,10 @@ function StatusIndicatorView({
 
 /** 探活超时(ms) */
 const PROBE_TIMEOUT_MS = 5000
+
+/** 探活失败后的重试间隔:超时前快速重试,超时后放慢(界面已显示「连接超时」,不必高频轰炸) */
+const PROBE_RETRY_FAST_MS = 100
+const PROBE_RETRY_SLOW_MS = 1000
 
 /** 置顶条目删除拦截提示(置顶条目不允许删除)。前端预判与后端 ITEM_PINNED 兜底显示同一句 */
 const PINNED_DELETE_HINT = '置顶条目不能删除，先按 P 取消置顶'
@@ -225,6 +229,8 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
   const { items, loading, error, listenFailed, total, hasMore, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, moveToFront, togglePin } = useClipboardItems()
   // 监听线程是否已停止:应用级状态(useWatcherStopped 模块级闩锁),不随本面板卸载丢失
   const watcherStopped = useWatcherStopped()
+  // 这条通道自己的订阅重试耗尽仍失败:stopped 警告送不到,必须提示用户重启应用
+  const watcherListenFailed = useWatcherListenFailed()
   // 选中状态只存「条目 id」:列表重排(置顶/回填前置/新条目插入/删除)时,
   // 选中的自然是同一条;null = 无选中行(呼出复位后的瞬态,或列表为空;非空列表会被下方回落 effect 自动补选第 0 条)。
   const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -244,8 +250,8 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
   const selectedItem = selectedIndex >= 0 ? (items[selectedIndex] ?? null) : null
   const fullText = useItemFullText(selectedItem)
 
-  // 「面板已显示」或「有新内容」任一订阅重试耗尽
-  const eventsBroken = shownListenFailed || listenFailed
+  // 三条事件通道(shown / added / watcher-stopped)任一订阅重试耗尽
+  const eventsBroken = shownListenFailed || listenFailed || watcherListenFailed
   // 右上角状态位:watcherStopped 优先于一切,事件监听失败次之,快捷键没注册成功再次之,详情见 statusIndicator
   const status = statusIndicator(probe, watcherStopped, shortcutState, eventsBroken)
 
@@ -274,9 +280,20 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     if (actionErrorTimerRef.current !== null) window.clearTimeout(actionErrorTimerRef.current)
   }, [])
 
+  // 隐藏面板(Esc 的两个分支共用):失败必须接住并提示——按 Esc 没反应又没有提示,
+  // 比失败本身更让人困惑;口径与删除 / 置顶失败一致(console.error + 底栏提示)
+  const hidePanel = useCallback(() => {
+    hideWindow().catch((e: unknown) => {
+      console.error('[hide_window] 失败:', e)
+      showActionError(`隐藏窗口失败:${toErrorMessage(e)}`)
+    })
+  }, [showActionError])
+
   // 探活:列表加载成功即代表后端就绪
   useEffect(() => {
     let cancelled = false
+    let warned = false
+    const startedAt = Date.now()
     const deadline = window.setTimeout(() => {
       if (!cancelled) setProbe('timeout')
     }, PROBE_TIMEOUT_MS)
@@ -289,8 +306,17 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
           window.clearTimeout(deadline)
           setProbe('ready')
         }
-      } catch {
-        if (!cancelled) window.setTimeout(probeOnce, 100)
+      } catch (e) {
+        if (cancelled) return
+        // 首次失败留一条痕:失败会持续到后端起来,每次都记只会刷屏
+        if (!warned) {
+          warned = true
+          console.warn('[probe] 探活失败,重试中:', e)
+        }
+        // 间隔按「开始时间 + 已过时长」算,不读探活 state:state 只服务 UI 呈现,读它会让节奏跟着渲染时序走
+        const elapsed = Date.now() - startedAt
+        const delay = elapsed >= PROBE_TIMEOUT_MS ? PROBE_RETRY_SLOW_MS : PROBE_RETRY_FAST_MS
+        window.setTimeout(probeOnce, delay)
       }
     }
     void probeOnce()
@@ -359,17 +385,24 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
       if (!item) return
       try {
         await call<string>('copy_back', { id: item.id })
-        // 回填成功后 → 前置该 item(移到最前)+ 隐藏窗口
-        moveToFront(item.id)
-        // 搜索模式下回填:清空搜索(回退全列表)
-        if (searchText) {
-          setSearchText('')
-        }
-        await hideWindow()
       } catch (e) {
         // UI 层给用户友好提示(§8「绝不静默吞错」),保留 console.error 供调试
         console.error('[copy_back] 失败:', e)
-        showActionError(`回填失败:${e instanceof Error ? e.message : String(e)}`)
+        showActionError(`回填失败:${toErrorMessage(e)}`)
+        return
+      }
+      // 回填成功后 → 前置该 item(移到最前)+ 隐藏窗口
+      moveToFront(item.id)
+      // 搜索模式下回填:清空搜索(回退全列表)
+      if (searchText) {
+        setSearchText('')
+      }
+      // 隐藏失败单独提示:此刻剪贴板已改写成功,报「回填失败」会误导用户再按一次
+      try {
+        await hideWindow()
+      } catch (e) {
+        console.error('[hide_window] 失败:', e)
+        showActionError(`已回填，但隐藏窗口失败:${toErrorMessage(e)}`)
       }
     },
     [items, showActionError, moveToFront, searchText],
@@ -399,7 +432,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
           showActionError(PINNED_DELETE_HINT)
           return
         }
-        showActionError(`删除失败:${e instanceof Error ? e.message : String(e)}`)
+        showActionError(`删除失败:${toErrorMessage(e)}`)
       }
     },
     [items, deleteItem, showActionError],
@@ -414,7 +447,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
         await togglePin(item.id)
       } catch (e) {
         console.error('[toggle_pin] 失败:', e)
-        showActionError(`置顶失败:${e instanceof Error ? e.message : String(e)}`)
+        showActionError(`置顶失败:${toErrorMessage(e)}`)
       }
     },
     [items, togglePin, showActionError],
@@ -440,7 +473,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
             setSearchText('')
             searchInputRef.current?.blur()
           } else {
-            void hideWindow()
+            hidePanel()
           }
         }
         // ↓ / ↑:先失焦(焦点交给列表,后续按键按非聚焦分支处理),再用同一套算法移动选中;列表空时不动
@@ -471,7 +504,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
           break
         case 'Escape':
           e.preventDefault()
-          void hideWindow()
+          hidePanel()
           break
         case 'ArrowUp':
           if (items.length === 0) return
@@ -507,7 +540,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [items, searchText, items.length, selectedIndex, selectedItem, handleCopyBack, handleDelete, handleTogglePin, hasMore, loadMore])
+  }, [items, searchText, items.length, selectedIndex, selectedItem, handleCopyBack, handleDelete, handleTogglePin, hidePanel, hasMore, loadMore])
 
   return (
     <div
@@ -661,7 +694,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
             {' '}搜索
           </span>
         )}
-        <kbd className="shrink-0 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px]" style={{ color: '#e8c87a' }}>v{APP_VERSION}</kbd>
+        <kbd className="shrink-0 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px]" style={{ color: 'var(--badge-gold)' }}>v{APP_VERSION}</kbd>
       </div>
     </div>
   )

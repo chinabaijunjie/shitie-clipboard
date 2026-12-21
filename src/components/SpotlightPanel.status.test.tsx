@@ -407,6 +407,35 @@ describe('SpotlightPanel 事件监听注册失败显示(集成)', () => {
     }
   })
 
+  it('「监听已停止」通道注册 3 次都失败:同样出现提示(与应用级模块共用同一档),之后不再重试', async () => {
+    statusMock.failTimes['clipboard://watcher-stopped'] = 3
+    const errorSpy = useFakeTimersAndCaptureErrors()
+    try {
+      await renderLoadedPanel()
+      // 第 1 次注册发生在面板挂载(useWatcherStopped 的应用级订阅),已失败
+      expect(statusMock.callCounts['clipboard://watcher-stopped']).toBe(1)
+
+      await advance(1000)
+      expect(statusMock.callCounts['clipboard://watcher-stopped']).toBe(2)
+      await advance(3000)
+      expect(statusMock.callCounts['clipboard://watcher-stopped']).toBe(3)
+
+      const statusEl = await screen.findByRole('status')
+      expect(statusEl.textContent).toBe(EVENTS_FAILED_LABEL)
+      expect(errorSpy).toHaveBeenCalledWith(
+        '[useWatcherStopped] 注册监听线程停止事件失败(已重试):',
+        expect.any(Error),
+      )
+
+      // 再推进 60 秒:重试已耗尽,listen 不再被调
+      await advance(60_000)
+      expect(statusMock.callCounts['clipboard://watcher-stopped']).toBe(3)
+    } finally {
+      vi.useRealTimers()
+      errorSpy.mockRestore()
+    }
+  })
+
   it('事件监听失败提示不是按钮(不可点)', async () => {
     statusMock.failTimes['window://shown'] = 3
     const errorSpy = useFakeTimersAndCaptureErrors()
@@ -419,6 +448,8 @@ describe('SpotlightPanel 事件监听注册失败显示(集成)', () => {
       expect(statusEl.textContent).toBe(EVENTS_FAILED_LABEL)
       // 那行字(及其外层)不在任何 button 里:与快捷键提示(可点直达设置)不同,这块不可点
       expect(statusEl.closest('button')).toBeNull()
+      // 琥珀色走主题 CSS 变量(浅色主题取更深的金色,不再写死浅金)
+      expect(statusEl.getAttribute('style')).toContain('var(--badge-gold)')
     } finally {
       vi.useRealTimers()
       errorSpy.mockRestore()

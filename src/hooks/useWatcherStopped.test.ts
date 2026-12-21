@@ -8,6 +8,7 @@
  * - 组件未挂载期间到达的事件不丢(用户停在设置页时监听停止的核心场景)
  * - listen 只注册一次(两个组件同时挂载、反复挂载卸载,幂等)
  * - 注册失败自动重试:失败一次 1 秒后重试成功,事件照常置位,未耗尽时不记错误日志
+ * - 注册失败标志:重试全部耗尽 → useWatcherListenFailed 置 true;之后注册成功 → 回到 false
  * - 重试全部耗尽:只记一次错误日志、不抛未处理异常,下一次挂载会再试
  *
  * mock 策略:@tauri-apps/api/event 按事件名存回调,listen 可控「失败几次」,
@@ -20,7 +21,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TAURI_EVENTS } from '@core/events'
 import {
   __resetWatcherStoppedForTest,
+  isWatcherListenFailed,
   isWatcherStopped,
+  useWatcherListenFailed,
   useWatcherStopped,
 } from './useWatcherStopped'
 
@@ -205,6 +208,49 @@ describe('useWatcherStopped(应用级闩锁)', () => {
 
     errorSpy.mockRestore()
     process.off('unhandledRejection', onUnhandledRejection)
+    second.unmount()
+  })
+})
+
+describe('useWatcherListenFailed(注册失败标志)', () => {
+  // 面板里的挂法:useWatcherStopped(驱动注册)+ useWatcherListenFailed(读标志)同时在组件里。
+  // 标志只读不驱动注册,所以这里照面板的组合挂两个 hook。
+  function renderBoth() {
+    return renderHook(() => {
+      useWatcherStopped()
+      return useWatcherListenFailed()
+    })
+  }
+
+  it('初始为 false;注册重试耗尽 → true;下一次挂载注册成功 → 回到 false', async () => {
+    vi.useFakeTimers()
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    listenMock.failCount = 99
+
+    const first = renderBoth()
+    expect(first.result.current).toBe(false)
+    expect(isWatcherListenFailed()).toBe(false)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000) // 第一次重试(仍失败)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000) // 第二次重试(失败,耗尽)
+    })
+    expect(listenMock.callCount).toBe(3) // 3 次注册全部失败
+    expect(first.result.current).toBe(true) // 重试耗尽 → 标志置位,订阅方收到广播
+    expect(isWatcherListenFailed()).toBe(true)
+
+    first.unmount()
+    // 「用户重启不了监听、但下一次挂载时通道恢复」:注册成功 → 标志回落
+    listenMock.failCount = 0
+    const second = renderBoth()
+    await act(async () => {})
+    expect(listenMock.callCount).toBe(4) // 挂载重新注册,这次成功
+    expect(second.result.current).toBe(false)
+    expect(isWatcherListenFailed()).toBe(false)
+
+    errorSpy.mockRestore()
     second.unmount()
   })
 })

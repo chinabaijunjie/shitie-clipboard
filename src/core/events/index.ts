@@ -64,6 +64,13 @@ export const EVENTS = {
    * 「闩锁已变化」,订阅方读 isWatcherStopped() 取当前值。
    */
   WATCHER_STOPPED_CHANGED: 'clipboard:watcher-stopped-changed',
+  /**
+   * 剪贴板监听线程事件的「注册」失败状态变化(应用内广播)。
+   * 与 WATCHER_STOPPED_CHANGED 是两样东西:那条广播的是「监听线程已停止」这个后端事实;
+   * 这条广播的是「前端订阅这条通道的注册重试耗尽后仍失败」——通道本身失效,
+   * stopped 警告将永远送不到,订阅方据此显示「事件监听失败」提示;之后任一次注册成功即回落。
+   */
+  WATCHER_LISTEN_FAILED_CHANGED: 'clipboard:watcher-listen-failed-changed',
 } as const
 
 // ============================================================

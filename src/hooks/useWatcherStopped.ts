@@ -14,6 +14,9 @@
  *   下一次调用(如组件下一次挂载)再试。
  * - useWatcherStopped():React 视图;挂载时读当前闩锁初值(未挂载期间到达的事件
  *   直接可读)并补注册监听,订阅应用内广播保持刷新。
+ * - isWatcherListenFailed() / useWatcherListenFailed():读「注册重试耗尽仍失败」标志。
+ *   这条通道是「监听已停止」警告的传送带,它自己失效时用户必须被告知(提示重启应用);
+ *   标志随本次运行存活,之后任一次注册成功即回落为 false。
  * - __resetWatcherStoppedForTest():仅测试用,生产代码不得调用。
  */
 import { useEffect, useState } from 'react'
@@ -29,9 +32,19 @@ let watcherStopped = false
 // 注册失败(自动重试耗尽)则置回 false,让下一次调用(如组件下一次挂载)再试。
 let listening = false
 
+// 注册失败标志:注册重试耗尽置 true;之后任一次注册成功置回 false。
+// 与闩锁同为应用级事实:这条通道失效意味着「监听已停止」警告送不到用户面前,
+// 界面要据此显示「事件监听失败」;变化经应用内广播通知订阅方。
+let registrationFailed = false
+
 /** 读闩锁(组件未挂载期间到达的事件也先落在这里,重新挂载时能直接读到)。 */
 export function isWatcherStopped(): boolean {
   return watcherStopped
+}
+
+/** 读注册失败标志(组件未挂载期间的标志变化也先落在这里,重新挂载时能直接读到)。 */
+export function isWatcherListenFailed(): boolean {
+  return registrationFailed
 }
 
 /**
@@ -46,9 +59,18 @@ export async function watchWatcherStopped(): Promise<void> {
       watcherStopped = true
       eventBus.emit(EVENTS.WATCHER_STOPPED_CHANGED)
     })
+    // 注册成功:若此前失败过,标志回落并广播(界面据此撤掉「事件监听失败」提示)
+    if (registrationFailed) {
+      registrationFailed = false
+      eventBus.emit(EVENTS.WATCHER_LISTEN_FAILED_CHANGED)
+    }
   } catch (error) {
     // 重试耗尽仍失败:置回 false,下一次调用(如组件下一次挂载)会再试
     listening = false
+    if (!registrationFailed) {
+      registrationFailed = true
+      eventBus.emit(EVENTS.WATCHER_LISTEN_FAILED_CHANGED)
+    }
     console.error('[useWatcherStopped] 注册监听线程停止事件失败(已重试):', error)
   }
 }
@@ -65,11 +87,26 @@ export function useWatcherStopped(): boolean {
 }
 
 /**
- * 仅测试用:复位闩锁与注册标记。
- * 两者是模块级状态,测试用例之间必须复位,否则前一个用例的置位会污染后一个;
+ * React hook:读注册失败标志(只读,不驱动注册——注册由 useWatcherStopped /
+ * 任何 watchWatcherStopped 调用方负责;面板里两个 hook 同挂,照契约组合使用)。
+ * 订阅应用内广播保持刷新:重试耗尽显 true,之后任一次注册成功回 false。
+ */
+export function useWatcherListenFailed(): boolean {
+  const [failed, setFailed] = useState(isWatcherListenFailed)
+  useEffect(
+    () => eventBus.on(EVENTS.WATCHER_LISTEN_FAILED_CHANGED, () => setFailed(isWatcherListenFailed())),
+    [],
+  )
+  return failed
+}
+
+/**
+ * 仅测试用:复位闩锁、注册标记与注册失败标志。
+ * 三者是模块级状态,测试用例之间必须复位,否则前一个用例的置位会污染后一个;
  * 生产代码不得调用(复位意味着忘记「监听已停止」这一事实)。
  */
 export function __resetWatcherStoppedForTest(): void {
   watcherStopped = false
   listening = false
+  registrationFailed = false
 }
