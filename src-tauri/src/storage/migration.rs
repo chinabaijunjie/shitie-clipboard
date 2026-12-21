@@ -21,6 +21,7 @@ use rusqlite::{params, Connection};
 
 use crate::clipboard::classify::{detect_subtype, ContentSubtype};
 use crate::error::AppError;
+use crate::storage::collect_rows_or_log;
 use crate::storage::fts;
 use crate::storage::search::bigram_cjk;
 
@@ -73,6 +74,42 @@ fn read_version(conn: &Connection) -> Result<i64, AppError> {
         .map_err(|e| AppError::internal(format!("读 user_version 失败: {e}")))
 }
 
+/// 迁移事务样板:开事务 → 跑 step → 提交并记完成日志;失败回滚并记失败日志。
+///
+/// `label` 为版本标签(如 "v3")。各版本的错误 / 日志文案保持逐字符不变:
+/// 「升级完成 / 升级失败」两处嵌版本号,直接拼 label;「开启事务 / commit 失败」
+/// 两处自 v3 起才嵌版本号(v2 的历史文案没有),拼接时对 v2 用空串。
+fn run_migration_tx(
+    conn: &Connection,
+    label: &str,
+    step: impl FnOnce(&Connection) -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    let tag: String = if label == "v2" { String::new() } else { format!("{label} ") };
+
+    // ⚠️ 整个迁移包进事务:任一步失败回滚,避免 ALTER 已提交但版本号没写 →
+    // 下次重跑 ALTER 报 duplicate column → app 永久启动失败。
+    // 用 unchecked_transaction:rusqlite 的 Transaction drop 会自动 rollback(失败时),
+    // 手动 commit(成功时)。
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| AppError::internal(format!("开启 migration {tag}事务失败: {e}")))?;
+
+    let result = step(&tx);
+    match result {
+        Ok(()) => {
+            tx.commit()
+                .map_err(|e| AppError::internal(format!("migration {tag}commit 失败: {e}")))?;
+            log::info!("[migration] schema {label} 升级完成");
+            Ok(())
+        }
+        Err(e) => {
+            // tx drop 时自动 rollback,这里显式说明
+            log::error!("[migration] schema {label} 升级失败,已回滚: {}", e.message);
+            Err(e)
+        }
+    }
+}
+
 /// 迁移到 v2:schema 变更。
 ///
 /// - 加 `clipboard_items.search_text` 列(存 bigram 预处理后的全文,供 FTS 索引)
@@ -85,29 +122,7 @@ fn read_version(conn: &Connection) -> Result<i64, AppError> {
 /// 任一步失败 ROLLBACK 回 v0(下次启动干净重试),避免半迁移状态卡死 app。
 fn migrate_to_v2(conn: &Connection) -> Result<(), AppError> {
     log::info!("[migration] 升级到 schema v2(M2:search_text + FTS5)");
-
-    // ⚠️ 整个迁移包进事务:任一步失败回滚,避免 ALTER 已提交但版本号没写 →
-    // 下次重跑 ALTER 报 duplicate column → app 永久启动失败。
-    // 用 unchecked_transaction:rusqlite 的 Transaction drop 会自动 rollback(失败时),
-    // 手动 commit(成功时)。
-    let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| AppError::internal(format!("开启 migration 事务失败: {e}")))?;
-
-    let result = migrate_to_v2_inner(&tx);
-    match result {
-        Ok(()) => {
-            tx.commit()
-                .map_err(|e| AppError::internal(format!("migration commit 失败: {e}")))?;
-            log::info!("[migration] schema v2 升级完成");
-            Ok(())
-        }
-        Err(e) => {
-            // tx drop 时自动 rollback,这里显式说明
-            log::error!("[migration] schema v2 升级失败,已回滚: {}", e.message);
-            Err(e)
-        }
-    }
+    run_migration_tx(conn, "v2", migrate_to_v2_inner)
 }
 
 /// migrate_to_v2 的事务内逻辑(失败时由调用方 rollback)。
@@ -144,11 +159,20 @@ fn migrate_to_v2_inner(conn: &Connection) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 回填统计:实际更新的行数、非 UTF-8 有损转换的行数、读不出而跳过的行数。
+#[derive(Debug, PartialEq, Eq)]
+struct BackfillStats {
+    updated: usize,
+    lossy: usize,
+    skipped: usize,
+}
+
 /// 存量回填:给已有 items 的 search_text 赋值。
 ///
 /// 存量数据的文本在 formats 表(uti=public.utf8-plain-text 的 data_blob)。
 /// 读出来 → bigram 预处理 → 写回 items.search_text。
-fn backfill_search_text(conn: &Connection) -> Result<(), AppError> {
+/// 返回 [`BackfillStats`](更新 / 有损转换 / 读不出跳过各多少行)。
+fn backfill_search_text(conn: &Connection) -> Result<BackfillStats, AppError> {
     use rusqlite::params;
     // 查所有 items + 对应的 plain text(LEFT JOIN:万一某 item 没有 text 行也不漏)
     let mut stmt = conn
@@ -160,19 +184,24 @@ fn backfill_search_text(conn: &Connection) -> Result<(), AppError> {
         )
         .map_err(|e| AppError::internal(format!("prepare backfill 失败: {e}")))?;
 
-    let rows: Vec<(i64, Option<Vec<u8>>)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(|e| AppError::internal(format!("query backfill 失败: {e}")))?
-        .filter_map(Result::ok)
-        .collect();
+    let (rows, skipped) = collect_rows_or_log(
+        stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<Vec<u8>>>(1)?)))
+            .map_err(|e| AppError::internal(format!("query backfill 失败: {e}")))?,
+        "[migration] v2 回填 search_text:读存量行",
+    );
     drop(stmt);
 
     let mut updated = 0;
+    let mut lossy = 0;
     for (id, blob) in rows {
         let search_text = match blob {
             Some(bytes) => {
-                let text = String::from_utf8(bytes).unwrap_or_default();
-                bigram_cjk(&text)
+                // lossy 而非 strict:坏字节替换成 U+FFFD(与捕获路径同口径),不静默吞成空串
+                if std::str::from_utf8(&bytes).is_err() {
+                    lossy += 1;
+                }
+                bigram_cjk(&String::from_utf8_lossy(&bytes))
             }
             None => String::new(), // 无 text 行(理论上不会,但容错)
         };
@@ -183,10 +212,13 @@ fn backfill_search_text(conn: &Connection) -> Result<(), AppError> {
         .map_err(|e| AppError::internal(format!("回填 search_text item {} 失败: {e}", id)))?;
         updated += 1;
     }
-    if updated > 0 {
-        log::info!("[migration] 回填 search_text: {} 条存量数据", updated);
+    if updated > 0 || lossy > 0 || skipped > 0 {
+        log::info!(
+            "[migration] 回填 search_text: {} 条存量数据,{} 行非 UTF-8 有损转换,{} 行读不出跳过",
+            updated, lossy, skipped
+        );
     }
-    Ok(())
+    Ok(BackfillStats { updated, lossy, skipped })
 }
 
 /// 迁移到 v3:加 content_subtype 列 + 存量回填。
@@ -198,24 +230,7 @@ fn backfill_search_text(conn: &Connection) -> Result<(), AppError> {
 /// 包事务(与 v2 同模式):中途失败回滚。
 fn migrate_to_v3(conn: &Connection) -> Result<(), AppError> {
     log::info!("[migration] 升级到 schema v3(content_subtype)");
-
-    let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| AppError::internal(format!("开启 migration v3 事务失败: {e}")))?;
-
-    let result = migrate_to_v3_inner(&tx);
-    match result {
-        Ok(()) => {
-            tx.commit()
-                .map_err(|e| AppError::internal(format!("migration v3 commit 失败: {e}")))?;
-            log::info!("[migration] schema v3 升级完成");
-            Ok(())
-        }
-        Err(e) => {
-            log::error!("[migration] schema v3 升级失败,已回滚: {}", e.message);
-            Err(e)
-        }
-    }
+    run_migration_tx(conn, "v3", migrate_to_v3_inner)
 }
 
 fn migrate_to_v3_inner(conn: &Connection) -> Result<(), AppError> {
@@ -236,9 +251,9 @@ fn migrate_to_v3_inner(conn: &Connection) -> Result<(), AppError> {
 }
 
 /// 存量回填 content_subtype:对 text/rich 类型的 item 识别子类型。
-fn backfill_content_subtype(conn: &Connection) -> Result<(), AppError> {
+/// 返回 [`BackfillStats`](更新 / 有损转换 / 读不出跳过各多少行)。
+fn backfill_content_subtype(conn: &Connection) -> Result<BackfillStats, AppError> {
     use rusqlite::params;
-
     // 查 text/rich 类型的 items + 对应 plain text
     let mut stmt = conn
         .prepare(
@@ -249,19 +264,24 @@ fn backfill_content_subtype(conn: &Connection) -> Result<(), AppError> {
         )
         .map_err(|e| AppError::internal(format!("prepare backfill subtype 失败: {e}")))?;
 
-    let rows: Vec<(i64, Option<Vec<u8>>)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(|e| AppError::internal(format!("query backfill subtype 失败: {e}")))?
-        .filter_map(Result::ok)
-        .collect();
+    let (rows, skipped) = collect_rows_or_log(
+        stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<Vec<u8>>>(1)?)))
+            .map_err(|e| AppError::internal(format!("query backfill subtype 失败: {e}")))?,
+        "[migration] v3 回填 content_subtype:读存量行",
+    );
     drop(stmt);
 
     let mut updated = 0;
+    let mut lossy = 0;
     for (id, blob) in rows {
         let subtype = match blob {
             Some(bytes) => {
-                let text = String::from_utf8(bytes).unwrap_or_default();
-                detect_subtype(&text)
+                // 同 backfill_search_text:lossy 口径,坏字节不吞整行
+                if std::str::from_utf8(&bytes).is_err() {
+                    lossy += 1;
+                }
+                detect_subtype(&String::from_utf8_lossy(&bytes))
             }
             None => ContentSubtype::None,
         };
@@ -274,10 +294,13 @@ fn backfill_content_subtype(conn: &Connection) -> Result<(), AppError> {
             updated += 1;
         }
     }
-    if updated > 0 {
-        log::info!("[migration] 回填 content_subtype: {} 条存量数据", updated);
+    if updated > 0 || lossy > 0 || skipped > 0 {
+        log::info!(
+            "[migration] 回填 content_subtype: {} 条存量数据,{} 行非 UTF-8 有损转换,{} 行读不出跳过",
+            updated, lossy, skipped
+        );
     }
-    Ok(())
+    Ok(BackfillStats { updated, lossy, skipped })
 }
 
 /// 迁移到 v4:加 pinned + pinned_at 列(置顶功能)。
@@ -291,24 +314,7 @@ fn backfill_content_subtype(conn: &Connection) -> Result<(), AppError> {
 /// 不复用建表时预留的死列 `pin TEXT`(语义/类型不匹配,留着不动)。
 fn migrate_to_v4(conn: &Connection) -> Result<(), AppError> {
     log::info!("[migration] 升级到 schema v4(pinned + pinned_at)");
-
-    let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| AppError::internal(format!("开启 migration v4 事务失败: {e}")))?;
-
-    let result = migrate_to_v4_inner(&tx);
-    match result {
-        Ok(()) => {
-            tx.commit()
-                .map_err(|e| AppError::internal(format!("migration v4 commit 失败: {e}")))?;
-            log::info!("[migration] schema v4 升级完成");
-            Ok(())
-        }
-        Err(e) => {
-            log::error!("[migration] schema v4 升级失败,已回滚: {}", e.message);
-            Err(e)
-        }
-    }
+    run_migration_tx(conn, "v4", migrate_to_v4_inner)
 }
 
 fn migrate_to_v4_inner(conn: &Connection) -> Result<(), AppError> {
@@ -349,24 +355,19 @@ fn write_version(conn: &Connection, version: i64) -> Result<(), AppError> {
 /// v5:拼音直搜 — 加 pinyin_full / pinyin_initials 两列并按 title 回填存量行。
 fn migrate_to_v5(conn: &Connection) -> Result<(), AppError> {
     log::info!("[migration] 升级到 schema v5(pinyin 直搜列)");
+    run_migration_tx(conn, "v5", migrate_to_v5_inner)
+}
 
-    let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| AppError::internal(format!("开启 migration v5 事务失败: {e}")))?;
-
-    let result = migrate_to_v5_inner(&tx);
-    match result {
-        Ok(()) => {
-            tx.commit()
-                .map_err(|e| AppError::internal(format!("migration v5 commit 失败: {e}")))?;
-            log::info!("[migration] schema v5 升级完成");
-            Ok(())
-        }
-        Err(e) => {
-            log::error!("[migration] schema v5 升级失败,已回滚: {}", e.message);
-            Err(e)
-        }
-    }
+/// 查拼音回填的存量行(id + title)。返回(行, 读不出跳过的行数)。
+fn pinyin_backfill_rows(conn: &Connection) -> Result<(Vec<(i64, String)>, usize), AppError> {
+    let mut stmt = conn
+        .prepare("SELECT id, title FROM clipboard_items")
+        .map_err(|e| AppError::internal(format!("prepare v5 回填查询失败: {e}")))?;
+    let mapped = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| AppError::internal(format!("query v5 回填失败: {e}")))?;
+    let (rows, skipped) = collect_rows_or_log(mapped, "[migration] v5 拼音回填:读存量行");
+    Ok((rows, skipped))
 }
 
 fn migrate_to_v5_inner(conn: &Connection) -> Result<(), AppError> {
@@ -383,15 +384,10 @@ fn migrate_to_v5_inner(conn: &Connection) -> Result<(), AppError> {
     .map_err(|e| AppError::internal(format!("ALTER TABLE 加 pinyin_initials 失败: {e}")))?;
 
     // 2. 回填存量行:按 title 计算拼音(逐行 UPDATE,当前量级 ≤1000 行毫秒级)
-    let rows: Vec<(i64, String)> = {
-        let mut stmt = conn
-            .prepare("SELECT id, title FROM clipboard_items")
-            .map_err(|e| AppError::internal(format!("prepare v5 回填查询失败: {e}")))?;
-        let mapped = stmt
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
-            .map_err(|e| AppError::internal(format!("query v5 回填失败: {e}")))?;
-        mapped.filter_map(Result::ok).collect()
-    };
+    let (rows, skipped) = pinyin_backfill_rows(conn)?;
+    if skipped > 0 {
+        log::error!("[migration] v5 拼音回填:{skipped} 行读不出跳过,其余行照常回填");
+    }
     for (id, title) in rows {
         let (full, initials) = crate::models::compute_pinyin(&title);
         conn.execute(
@@ -414,29 +410,12 @@ fn migrate_to_v5_inner(conn: &Connection) -> Result<(), AppError> {
 /// 「存储占用」不认这些字节,按容量上限的自动清理也不会因它们触发。
 fn migrate_to_v6(conn: &Connection, images_dir: &Path) -> Result<(), AppError> {
     log::info!("[migration] 升级到 schema v6(存量图片字节数回填)");
-
-    let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| AppError::internal(format!("开启 migration v6 事务失败: {e}")))?;
-
-    let result = migrate_to_v6_inner(&tx, images_dir);
-    match result {
-        Ok(()) => {
-            tx.commit()
-                .map_err(|e| AppError::internal(format!("migration v6 commit 失败: {e}")))?;
-            log::info!("[migration] schema v6 升级完成");
-            Ok(())
-        }
-        Err(e) => {
-            log::error!("[migration] schema v6 升级失败,已回滚: {}", e.message);
-            Err(e)
-        }
-    }
+    run_migration_tx(conn, "v6", |c| migrate_to_v6_inner(c, images_dir))
 }
 
 fn migrate_to_v6_inner(conn: &Connection, images_dir: &Path) -> Result<(), AppError> {
     // 1. 先把待回填的行读全、语句 drop 掉,再做 UPDATE(别在语句存活时写)
-    let rows = zero_size_file_rows(conn)?;
+    let (rows, skipped) = zero_size_file_rows(conn)?;
 
     // 2. 逐行读磁盘文件大小回填;读不到的行保持 0、不失败
     //    (读盘错误不是数据库错误,不该挡住应用启动)
@@ -456,9 +435,10 @@ fn migrate_to_v6_inner(conn: &Connection, images_dir: &Path) -> Result<(), AppEr
         }
     }
     log::info!(
-        "[migration] schema v6:回填 {} 行图片字节数,{} 个文件读不到(保持 0)",
+        "[migration] schema v6:回填 {} 行图片字节数,{} 个文件读不到(保持 0),{} 行读不出跳过",
         backfilled,
-        missing
+        missing,
+        skipped
     );
 
     // 3. 写版本号
@@ -469,16 +449,17 @@ fn migrate_to_v6_inner(conn: &Connection, images_dir: &Path) -> Result<(), AppEr
 
 /// 查待回填的图片格式行:`file_path` 非空(有路径的行就是图片行)且 `size = 0`
 /// (size 列 NOT NULL DEFAULT 0,升级前的图片行一定是 0)。
-fn zero_size_file_rows(conn: &Connection) -> Result<Vec<(i64, String)>, AppError> {
+/// 返回(行, 读不出跳过的行数)。
+fn zero_size_file_rows(conn: &Connection) -> Result<(Vec<(i64, String)>, usize), AppError> {
     let mut stmt = conn
         .prepare("SELECT id, file_path FROM clipboard_formats WHERE file_path IS NOT NULL AND size = 0")
         .map_err(|e| AppError::internal(format!("prepare v6 回填查询失败: {e}")))?;
     let rows = stmt
         .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
         .map_err(|e| AppError::internal(format!("query v6 回填失败: {e}")))?;
-    let collected: Vec<(i64, String)> = rows.filter_map(Result::ok).collect();
+    let (collected, skipped) = collect_rows_or_log(rows, "[migration] v6 图片字节数回填:读存量行");
     drop(stmt);
-    Ok(collected)
+    Ok((collected, skipped))
 }
 
 #[cfg(test)]

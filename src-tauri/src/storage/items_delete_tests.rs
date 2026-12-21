@@ -110,3 +110,101 @@ fn delete_nonexistent_still_ok_with_pinned_check() {
     let dir = test_images_dir();
     delete(&conn, 9999, &dir).unwrap();
 }
+
+/// 删除路径上图片路径行读不出(非法 UTF-8)→ 跳过并计数,行照删;好行照常引用计数清盘。
+///
+/// 选「行照删 + 日志留痕」:坏格式行不该让条目永远删不掉(否则清理事务也会被卡);
+/// 读不出的路径无法清盘,孤儿风险靠 error 日志(带条目 id)归因。
+#[test]
+fn delete_counts_unreadable_image_path_row_and_still_deletes() {
+    let conn = db();
+    let images_dir = test_images_dir();
+    let png = test_png_bytes();
+    let meta = crate::clipboard::image_store::save_image(&png, &images_dir).unwrap();
+    let orig_path = images_dir.join(meta.rel_path.as_str());
+    assert!(orig_path.exists(), "原图应存在");
+
+    // 手插 image 条目 + 两行格式:一行好路径(真文件)、一行非法 UTF-8 路径
+    let item_id: i64 = conn
+        .query_row(
+            "INSERT INTO clipboard_items (first_copied_at, last_copied_at, title, content_kind) \
+             VALUES (1, 1, '坏路径图', 'image') RETURNING id",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO clipboard_formats (item_id, uti, file_path, size) VALUES (?1, 'public.png', ?2, 0)",
+        params![item_id, meta.rel_path.as_str()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO clipboard_formats (item_id, uti, file_path, size) VALUES (?1, 'public.png', CAST(X'FF' AS TEXT), 0)",
+        params![item_id],
+    )
+    .unwrap();
+
+    // 引用数为 1(只有那行好路径指向这张图)
+    assert_eq!(
+        crate::clipboard::image_store::count_references(&conn, &meta.rel_path).unwrap(),
+        1
+    );
+
+    let skipped = delete_with_stats(&conn, item_id, &images_dir).unwrap();
+    assert_eq!(skipped, 1, "读不出的图片路径行应计数跳过");
+
+    // 行照删:条目与 formats 全清(CASCADE);好行指向的原图照常引用计数删除
+    let left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM clipboard_items WHERE id = ?1",
+            params![item_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0, "条目行照删");
+    assert!(!orig_path.exists(), "好行指向的原图应照常清盘");
+}
+
+/// 清空历史:含非法 UTF-8 图片路径行时整体仍成功,其余行(好路径的文件)照常清理。
+#[test]
+fn delete_all_with_unreadable_path_row_still_clears() {
+    let conn = db();
+    let images_dir = test_images_dir();
+    let png = test_png_bytes();
+    let meta = crate::clipboard::image_store::save_image(&png, &images_dir).unwrap();
+    let orig_path = images_dir.join(meta.rel_path.as_str());
+    insert_or_update_multi(
+        &conn,
+        &[FormatInput {
+            uti: crate::clipboard::uti::UTI_PNG,
+            data: &[],
+            file_path: Some(meta.rel_path.as_str()),
+        }],
+        ContentKind::Image,
+        "好图",
+        &images_dir,
+    )
+    .unwrap();
+    // 一行指向非法 UTF-8 路径的格式行(挂在一个手插的 image 条目上)
+    let bad_item: i64 = conn
+        .query_row(
+            "INSERT INTO clipboard_items (first_copied_at, last_copied_at, title, content_kind) \
+             VALUES (2, 2, '坏路径', 'image') RETURNING id",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO clipboard_formats (item_id, uti, file_path, size) VALUES (?1, 'public.png', CAST(X'FF' AS TEXT), 0)",
+        params![bad_item],
+    )
+    .unwrap();
+
+    let deleted = delete_all(&conn, &images_dir).unwrap();
+    assert_eq!(deleted, 2, "两条条目都计入删除数");
+    assert!(!orig_path.exists(), "好路径的原图应照常清盘");
+    let left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM clipboard_items", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0, "DB 应完全清空");
+}

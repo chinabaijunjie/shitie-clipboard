@@ -20,6 +20,47 @@ use std::path::Path;
 
 use crate::error::AppError;
 
+/// 行迭代统一口径:读得出的行收进 Vec,读不出的行记 error 日志并按计数跳过。
+///
+/// 单行读失败(列类型对不上、TEXT 不是合法 UTF-8 等)不该让整个查询失败,
+/// 但跳过必须留痕:每行一条 error 日志(上下文含表 / 步骤 / 能拿到的 id + 错误原文),
+/// 收完再记一次总数。返回(收到的行, 跳过的行数),调用方把跳过数写进完成日志或返回值。
+pub(crate) fn collect_rows_or_log<T>(
+    rows: impl Iterator<Item = rusqlite::Result<T>>,
+    context: &str,
+) -> (Vec<T>, usize) {
+    let mut collected = Vec::new();
+    let mut skipped = 0usize;
+    for row in rows {
+        match row {
+            Ok(value) => collected.push(value),
+            Err(e) => {
+                skipped += 1;
+                log::error!("{context}:一行读不出,跳过该行({e})");
+            }
+        }
+    }
+    if skipped > 0 {
+        log::error!("{context}:共 {skipped} 行读不出跳过,其余行照常处理");
+    }
+    (collected, skipped)
+}
+
+/// `query_row` 的 optional 语义(查无此行 → Ok(None)),存储层多处复用。
+pub(crate) trait OptionalExt<T> {
+    fn optional(self) -> Result<Option<T>, rusqlite::Error>;
+}
+
+impl<T> OptionalExt<T> for Result<T, rusqlite::Error> {
+    fn optional(self) -> Result<Option<T>, rusqlite::Error> {
+        match self {
+            Ok(v) => Ok(Some(v)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
 /// 初始化数据库:打开连接 → 开 PRAGMA → 建表 → 跑 migration。
 ///
 /// `db_path` 为应用数据目录下的 db 文件路径(由 lib.rs 传入 `app_data_dir()/clipboard.db`)。
@@ -154,5 +195,21 @@ mod tests {
         let conn = init_db_in_memory().expect("首次初始化");
         // 再跑一次不应报错(IF NOT EXISTS 幂等)
         create_schema(&conn).expect("重复建表应幂等成功");
+    }
+
+    #[test]
+    fn collect_rows_or_log_counts_skipped_rows() {
+        let rows: Vec<rusqlite::Result<i64>> = vec![
+            Ok(1),
+            Err(rusqlite::Error::InvalidColumnType(
+                0,
+                "col".to_string(),
+                rusqlite::types::Type::Text,
+            )),
+            Ok(2),
+        ];
+        let (collected, skipped) = collect_rows_or_log(rows.into_iter(), "[测试] 收行");
+        assert_eq!(collected, vec![1, 2], "读得出的行照常收");
+        assert_eq!(skipped, 1, "读不出的行计数跳过");
     }
 }

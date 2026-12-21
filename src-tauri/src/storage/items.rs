@@ -5,7 +5,7 @@
 //! - 新增:INSERT items + INSERT formats(一行 text)
 //!
 //! `insert_or_update_multi` 支持一次写入多格式(RTF/HTML/图片等),
-//! content_kind 分类,并写 search_text(FTS 索引用)。单文本入口保留(handler 仍在用)。
+//! content_kind 分类,并写 search_text(FTS 索引用)。单文本入口保留(供测试 / 向后兼容;生产 handler 走 multi)。
 //!
 //! 去重用 data_blob 内容比对(数据量小,全表扫可接受;hash 索引优化经评估后
 //! 决定不做——万条内无感)。
@@ -19,6 +19,8 @@ use crate::clipboard::types::{AbsPath, RelPath};
 use crate::error::{codes, AppError};
 use crate::models::{truncate_title, ClipboardItem, ContentKind, StorageByKind};
 use crate::storage::search::bigram_cjk;
+
+use super::{collect_rows_or_log, OptionalExt};
 
 /// 纯文本的 UTI。
 pub const UTI_PLAIN_TEXT: &str = "public.utf8-plain-text";
@@ -41,13 +43,13 @@ pub struct FormatInput<'a> {
 ///
 /// 单文本入口,生产路径走 `insert_or_update_multi`(handler 用 multi)。
 /// 保留供测试/向后兼容。
-#[allow(dead_code)]
 ///
 /// 返回最终的 ClipboardItem(新增或更新后的)。调用方据此 emit 前端。
 ///
 /// 去重逻辑:formats 表里查找 uti=PLAIN_TEXT 且 data_blob == text 的 item。
 /// - 找到:UPDATE 该 item 的 last_copied_at + copy_count
 /// - 没找到:INSERT items(含 search_text)+ INSERT formats(text)
+#[allow(dead_code)]
 pub fn insert_or_update(
     conn: &Connection,
     text: &str,
@@ -456,21 +458,27 @@ pub fn get_formats(conn: &Connection, id: i64) -> Result<Vec<FormatRow>, AppErro
 /// 图片场景:删 DB 行前,对该 item 的图片格式做引用计数删除
 /// (引用数 == 1 时删磁盘原图 + 缩略图)。`images_dir` 为图片根目录。
 pub fn delete(conn: &Connection, id: i64, images_dir: &Path) -> Result<(), AppError> {
+    delete_with_stats(conn, id, images_dir).map(|_| ())
+}
+
+/// [`delete`] 带跳过计数版:图片路径行读不出时跳过,返回跳过的行数(测试断言用)。
+fn delete_with_stats(conn: &Connection, id: i64, images_dir: &Path) -> Result<usize, AppError> {
     // 第一道:置顶条目不允许删除。必须在删磁盘图片/删 DB 行之前拦下,
     // 否则置顶图片条目被拦时原图已经没了。
     ensure_not_pinned(conn, id)?;
 
     // 删 DB 前:查该 item 的图片格式 file_path,引用计数删除磁盘文件
-    let image_paths: Vec<RelPath> = conn
-        .prepare("SELECT file_path FROM clipboard_formats WHERE item_id = ?1 AND file_path IS NOT NULL")
-        .map_err(|e| AppError::internal(format!("prepare 查图片 file_path 失败: {e}")))?
-        .query_map(params![id], |r| {
-            let s: String = r.get(0)?;
-            Ok(RelPath::new(s))
-        })
-        .map_err(|e| AppError::internal(format!("查图片 file_path 失败: {e}")))?
-        .filter_map(Result::ok)
-        .collect();
+    let (image_paths, skipped) = collect_rows_or_log(
+        conn
+            .prepare("SELECT file_path FROM clipboard_formats WHERE item_id = ?1 AND file_path IS NOT NULL")
+            .map_err(|e| AppError::internal(format!("prepare 查图片 file_path 失败: {e}")))?
+            .query_map(params![id], |r| {
+                let s: String = r.get(0)?;
+                Ok(RelPath::new(s))
+            })
+            .map_err(|e| AppError::internal(format!("查图片 file_path 失败: {e}")))?,
+        &format!("[storage] 删除条目 {id}:查图片 file_path"),
+    );
     for fp in image_paths {
         // 引用计数删除(此时 DB 行还在,引用数含当前 item)
         crate::clipboard::image_store::delete_if_last_reference(conn, &fp, images_dir)?;
@@ -479,7 +487,7 @@ pub fn delete(conn: &Connection, id: i64, images_dir: &Path) -> Result<(), AppEr
     // 删 DB 行(CASCADE 清 formats)
     conn.execute("DELETE FROM clipboard_items WHERE id = ?1", params![id])
         .map_err(|e| AppError::internal(format!("删除条目 {} 失败: {}", id, e)))?;
-    Ok(())
+    Ok(skipped)
 }
 
 /// 置顶拦截:行存在且 pinned=1 → Err(ITEM_PINNED)。
@@ -518,8 +526,9 @@ pub fn count_by_kind(conn: &Connection) -> Result<HashMap<(String, Option<String
             Ok((kind, subtype, count))
         })
         .map_err(|e| AppError::internal(format!("query count_by_kind 失败: {e}")))?;
-    for row in rows.filter_map(Result::ok) {
-        map.insert((row.0, row.1), row.2);
+    let (rows, _skipped) = collect_rows_or_log(rows, "[storage] count_by_kind 分组统计");
+    for (kind, subtype, count) in rows {
+        map.insert((kind, subtype), count);
     }
     Ok(map)
 }
@@ -610,16 +619,17 @@ pub fn delete_all(conn: &Connection, images_dir: &Path) -> Result<usize, AppErro
         .map_err(|e| AppError::internal(format!("开启清空事务失败: {e}")))?;
 
     // 查所有图片 file_path → 逐个引用计数删除磁盘文件
-    let image_paths: Vec<RelPath> = tx
-        .prepare("SELECT DISTINCT file_path FROM clipboard_formats WHERE file_path IS NOT NULL")
-        .map_err(|e| AppError::internal(format!("prepare 查图片路径失败: {e}")))?
-        .query_map([], |r| {
-            let s: String = r.get(0)?;
-            Ok(RelPath::new(s))
-        })
-        .map_err(|e| AppError::internal(format!("查图片路径失败: {e}")))?
-        .filter_map(Result::ok)
-        .collect();
+    let (image_paths, skipped) = collect_rows_or_log(
+        tx
+            .prepare("SELECT DISTINCT file_path FROM clipboard_formats WHERE file_path IS NOT NULL")
+            .map_err(|e| AppError::internal(format!("prepare 查图片路径失败: {e}")))?
+            .query_map([], |r| {
+                let s: String = r.get(0)?;
+                Ok(RelPath::new(s))
+            })
+            .map_err(|e| AppError::internal(format!("查图片路径失败: {e}")))?,
+        "[storage] 清空历史:查图片路径",
+    );
 
     for fp in &image_paths {
         // 引用计数删除(此时 DB 行还在,每张图至少引用 ≥ 1)
@@ -638,7 +648,10 @@ pub fn delete_all(conn: &Connection, images_dir: &Path) -> Result<usize, AppErro
     tx.commit()
         .map_err(|e| AppError::internal(format!("提交清空事务失败: {e}")))?;
 
-    log::info!("[storage] 清空历史:删除了 {} 条记录, {} 个图片文件", count, image_paths.len());
+    log::info!(
+        "[storage] 清空历史:删除了 {} 条记录, {} 个图片文件,{} 行图片路径读不出跳过",
+        count, image_paths.len(), skipped
+    );
     Ok(count as usize)
 }
 
@@ -720,8 +733,8 @@ fn replace_formats(
         .collect();
 
     // 查旧 formats 里的图片 file_path
-    let old_image_paths: Vec<RelPath> = conn
-        .prepare(
+    let (old_image_paths, _skipped) = collect_rows_or_log(
+        conn.prepare(
             "SELECT file_path FROM clipboard_formats \
              WHERE item_id = ?1 AND file_path IS NOT NULL \
              AND uti IN ('public.png','public.tiff')",
@@ -731,9 +744,9 @@ fn replace_formats(
             let s: String = r.get(0)?;
             Ok(RelPath::new(s))
         })
-        .map_err(|e| AppError::internal(format!("查旧图片 file_path 失败: {e}")))?
-        .filter_map(Result::ok)
-        .collect();
+        .map_err(|e| AppError::internal(format!("查旧图片 file_path 失败: {e}")))?,
+        &format!("[storage] 替换 formats(item_id={item_id}):查旧图片 file_path"),
+    );
 
     // 对新 formats 中不再引用的旧图片做引用计数删除
     for old_fp in &old_image_paths {
@@ -749,21 +762,8 @@ fn replace_formats(
     )
     .map_err(|e| AppError::internal(format!("DELETE 旧 formats 失败: {e}")))?;
 
-    // INSERT 新 formats 行
-    for fmt in new_formats {
-        conn.execute(
-            "INSERT INTO clipboard_formats (item_id, uti, data_blob, file_path, size) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                item_id,
-                fmt.uti,
-                fmt.data,
-                fmt.file_path,
-                format_row_size(images_dir, fmt),
-            ],
-        )
-        .map_err(|e| AppError::internal(format!("INSERT formats ({}) 失败: {e}", fmt.uti)))?;
-    }
+    // INSERT 新 formats 行(与首次入库同一套 SQL / size 口径,复用 insert_formats)
+    insert_formats(conn, item_id, new_formats, images_dir)?;
 
     Ok(())
 }
@@ -862,19 +862,6 @@ pub(crate) fn fill_file_url(conn: &Connection, item: &mut ClipboardItem) -> Resu
         item.file_url = Some(String::from_utf8_lossy(&bytes).to_string());
     }
     Ok(())
-}
-trait OptionalExt<T> {
-    fn optional(self) -> Result<Option<T>, rusqlite::Error>;
-}
-
-impl<T> OptionalExt<T> for Result<T, rusqlite::Error> {
-    fn optional(self) -> Result<Option<T>, rusqlite::Error> {
-        match self {
-            Ok(v) => Ok(Some(v)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
 }
 
 #[cfg(test)]

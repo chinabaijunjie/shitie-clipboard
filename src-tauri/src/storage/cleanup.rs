@@ -17,32 +17,42 @@ use rusqlite::Connection;
 use std::path::Path;
 
 use crate::error::AppError;
-use crate::storage::items;
+use crate::storage::{collect_rows_or_log, items};
+
+/// 清理结果:实际删除的条目数 + 读不出而跳过的行数(完成日志与测试断言用)。
+#[derive(Debug, PartialEq, Eq)]
+pub struct CleanupOutcome {
+    /// 选中并删除的条目数
+    pub deleted: usize,
+    /// 查询行中读不出而跳过的行数
+    pub skipped: usize,
+}
 
 /// 按保留天数清理:删除超过 N 天未使用的条目。
 ///
 /// `days <= 0` 时不清理(0 = 不限)。
-/// 返回删除的条目数。
+/// 返回 [`CleanupOutcome`](删除条数 + 读不出跳过的行数)。
 pub fn cleanup_by_retention(
     conn: &Connection,
     days: i64,
     images_dir: &Path,
-) -> Result<usize, AppError> {
+) -> Result<CleanupOutcome, AppError> {
     if days <= 0 {
-        return Ok(0);
+        return Ok(CleanupOutcome { deleted: 0, skipped: 0 });
     }
 
     let now = items::now_epoch_ms();
     let threshold = now - days * 86_400_000; // days → ms
 
     // 查超期条目 id
-    let expired_ids: Vec<i64> = conn
-        .prepare("SELECT id FROM clipboard_items WHERE last_copied_at < ?1 AND pinned = 0")
-        .map_err(|e| AppError::internal(format!("prepare 查超期条目失败: {e}")))?
-        .query_map(params![threshold], |r| r.get::<_, i64>(0))
-        .map_err(|e| AppError::internal(format!("查超期条目失败: {e}")))?
-        .filter_map(Result::ok)
-        .collect();
+    let (expired_ids, skipped) = collect_rows_or_log(
+        conn
+            .prepare("SELECT id FROM clipboard_items WHERE last_copied_at < ?1 AND pinned = 0")
+            .map_err(|e| AppError::internal(format!("prepare 查超期条目失败: {e}")))?
+            .query_map(params![threshold], |r| r.get::<_, i64>(0))
+            .map_err(|e| AppError::internal(format!("查超期条目失败: {e}")))?,
+        "[cleanup] 保留天数清理:查超期条目",
+    );
 
     let count = expired_ids.len();
     for id in expired_ids {
@@ -50,36 +60,21 @@ pub fn cleanup_by_retention(
     }
 
     if count > 0 {
-        log::info!("[cleanup] 保留天数 {} 天:清理了 {} 条过期记录", days, count);
+        log::info!(
+            "[cleanup] 保留天数 {} 天:清理了 {} 条过期记录,{} 行读不出跳过",
+            days,
+            count,
+            skipped
+        );
     }
 
-    Ok(count)
+    Ok(CleanupOutcome { deleted: count, skipped })
 }
 
-/// 按容量上限清理:总容量超限时从最旧开始删,直到达标。
-///
-/// `max_mb <= 0` 时不清理(0 = 不限)。
-/// 返回删除的条目数。
-///
-/// 性能优化:累计已删除字节数,避免每删一条都全表 SUM。
-pub fn cleanup_by_capacity(
-    conn: &Connection,
-    max_mb: i64,
-    images_dir: &Path,
-) -> Result<usize, AppError> {
-    if max_mb <= 0 {
-        return Ok(0);
-    }
-
-    let max_bytes = max_mb * 1024 * 1024;
-    let total = total_storage_bytes(conn)?;
-
-    if total <= max_bytes {
-        return Ok(0); // 未超限
-    }
-
-    // 查最旧条目的 id + 各自占用的字节数(SUM(size) GROUP BY item_id),一次查完
-    let items_with_size: Vec<(i64, i64)> = conn
+/// 查各未置顶条目的(id, 占用字节数)(SUM(size) GROUP BY item_id),最旧在前。
+/// 返回(行, 读不出跳过的行数)。
+fn items_with_sizes(conn: &Connection) -> Result<(Vec<(i64, i64)>, usize), AppError> {
+    let mut stmt = conn
         .prepare(
             "SELECT i.id, COALESCE(SUM(f.size), 0) AS item_size \
              FROM clipboard_items i \
@@ -88,11 +83,36 @@ pub fn cleanup_by_capacity(
              GROUP BY i.id \
              ORDER BY i.last_copied_at ASC",
         )
-        .map_err(|e| AppError::internal(format!("prepare 查条目容量失败: {e}")))?
+        .map_err(|e| AppError::internal(format!("prepare 查条目容量失败: {e}")))?;
+    let mapped = stmt
         .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
-        .map_err(|e| AppError::internal(format!("查条目容量失败: {e}")))?
-        .filter_map(Result::ok)
-        .collect();
+        .map_err(|e| AppError::internal(format!("查条目容量失败: {e}")))?;
+    Ok(collect_rows_or_log(mapped, "[cleanup] 容量上限清理:查条目容量"))
+}
+
+/// 按容量上限清理:总容量超限时从最旧开始删,直到达标。
+///
+/// `max_mb <= 0` 时不清理(0 = 不限)。
+/// 返回 [`CleanupOutcome`](删除条数 + 读不出跳过的行数)。
+///
+/// 性能优化:累计已删除字节数,避免每删一条都全表 SUM。
+pub fn cleanup_by_capacity(
+    conn: &Connection,
+    max_mb: i64,
+    images_dir: &Path,
+) -> Result<CleanupOutcome, AppError> {
+    if max_mb <= 0 {
+        return Ok(CleanupOutcome { deleted: 0, skipped: 0 });
+    }
+
+    let max_bytes = max_mb * 1024 * 1024;
+    let total = total_storage_bytes(conn)?;
+
+    if total <= max_bytes {
+        return Ok(CleanupOutcome { deleted: 0, skipped: 0 }); // 未超限
+    }
+
+    let (items_with_size, skipped) = items_with_sizes(conn)?;
 
     let excess = total - max_bytes;
     let mut freed: i64 = 0;
@@ -109,28 +129,29 @@ pub fn cleanup_by_capacity(
 
     if deleted > 0 {
         log::info!(
-            "[cleanup] 容量上限 {}MB(实际 {}MB):清理了 {} 条最旧记录,释放 {}MB",
+            "[cleanup] 容量上限 {}MB(实际 {}MB):清理了 {} 条最旧记录,释放 {}MB,{} 行读不出跳过",
             max_mb,
             total / 1024 / 1024,
             deleted,
-            freed / 1024 / 1024
+            freed / 1024 / 1024,
+            skipped
         );
     }
 
-    Ok(deleted)
+    Ok(CleanupOutcome { deleted, skipped })
 }
 
 /// 按条数上限清理:条数超限时从最旧开始删,直到达标。
 ///
 /// `max_items <= 0` 时不清理(0 = 不限)。
-/// 返回删除的条目数。
+/// 返回 [`CleanupOutcome`](删除条数 + 读不出跳过的行数)。
 pub fn cleanup_by_count(
     conn: &Connection,
     max_items: i64,
     images_dir: &Path,
-) -> Result<usize, AppError> {
+) -> Result<CleanupOutcome, AppError> {
     if max_items <= 0 {
-        return Ok(0);
+        return Ok(CleanupOutcome { deleted: 0, skipped: 0 });
     }
 
     let total_count: i64 = conn
@@ -142,19 +163,20 @@ pub fn cleanup_by_count(
         .map_err(|e| AppError::internal(format!("查条目总数失败: {e}")))?;
 
     if total_count <= max_items {
-        return Ok(0);
+        return Ok(CleanupOutcome { deleted: 0, skipped: 0 });
     }
 
     let excess = (total_count - max_items) as usize;
 
     // 查最旧的 excess 条(置顶项豁免)
-    let oldest_ids: Vec<i64> = conn
-        .prepare("SELECT id FROM clipboard_items WHERE pinned = 0 ORDER BY last_copied_at ASC LIMIT ?1")
-        .map_err(|e| AppError::internal(format!("prepare 查超限条目失败: {e}")))?
-        .query_map(params![excess as i64], |r| r.get::<_, i64>(0))
-        .map_err(|e| AppError::internal(format!("查超限条目失败: {e}")))?
-        .filter_map(Result::ok)
-        .collect();
+    let (oldest_ids, skipped) = collect_rows_or_log(
+        conn
+            .prepare("SELECT id FROM clipboard_items WHERE pinned = 0 ORDER BY last_copied_at ASC LIMIT ?1")
+            .map_err(|e| AppError::internal(format!("prepare 查超限条目失败: {e}")))?
+            .query_map(params![excess as i64], |r| r.get::<_, i64>(0))
+            .map_err(|e| AppError::internal(format!("查超限条目失败: {e}")))?,
+        "[cleanup] 条数上限清理:查超限条目",
+    );
 
     for id in &oldest_ids {
         items::delete(conn, *id, images_dir)?;
@@ -162,14 +184,15 @@ pub fn cleanup_by_count(
 
     if !oldest_ids.is_empty() {
         log::info!(
-            "[cleanup] 条数上限 {} 条(实际 {} 条):清理了 {} 条最旧记录",
+            "[cleanup] 条数上限 {} 条(实际 {} 条):清理了 {} 条最旧记录,{} 行读不出跳过",
             max_items,
             total_count,
-            oldest_ids.len()
+            oldest_ids.len(),
+            skipped
         );
     }
 
-    Ok(oldest_ids.len())
+    Ok(CleanupOutcome { deleted: oldest_ids.len(), skipped })
 }
 
 /// 查总存储字节数(SUM(size) from clipboard_formats)。
@@ -251,8 +274,8 @@ mod tests {
         let dir = test_images_dir();
         make_item(&conn, "A", 0, 100);
 
-        let deleted = cleanup_by_retention(&conn, 0, &dir).unwrap();
-        assert_eq!(deleted, 0);
+        let outcome = cleanup_by_retention(&conn, 0, &dir).unwrap();
+        assert_eq!(outcome.deleted, 0);
         assert_eq!(count_items(&conn), 1);
     }
 
@@ -265,8 +288,8 @@ mod tests {
         // 1 天前的(保留 2 天 → 保留)
         make_item(&conn, "新", 1 * 86_400_000, 100);
 
-        let deleted = cleanup_by_retention(&conn, 2, &dir).unwrap();
-        assert_eq!(deleted, 1, "应删 1 条超期");
+        let outcome = cleanup_by_retention(&conn, 2, &dir).unwrap();
+        assert_eq!(outcome.deleted, 1, "应删 1 条超期");
         assert_eq!(count_items(&conn), 1, "应剩 1 条");
     }
 
@@ -277,8 +300,8 @@ mod tests {
         make_item(&conn, "A", 86_400_000, 100); // 1 天前
         make_item(&conn, "B", 86_400_000, 100); // 1 天前
 
-        let deleted = cleanup_by_retention(&conn, 7, &dir).unwrap();
-        assert_eq!(deleted, 0);
+        let outcome = cleanup_by_retention(&conn, 7, &dir).unwrap();
+        assert_eq!(outcome.deleted, 0);
         assert_eq!(count_items(&conn), 2);
     }
 
@@ -288,8 +311,8 @@ mod tests {
         let dir = test_images_dir();
         make_item(&conn, "A", 0, 100_000_000);
 
-        let deleted = cleanup_by_capacity(&conn, 0, &dir).unwrap();
-        assert_eq!(deleted, 0);
+        let outcome = cleanup_by_capacity(&conn, 0, &dir).unwrap();
+        assert_eq!(outcome.deleted, 0);
     }
 
     #[test]
@@ -304,8 +327,8 @@ mod tests {
         let total = total_storage_bytes(&conn).unwrap();
         assert_eq!(total, 3 * 1024 * 1024, "初始总容量 3MB");
 
-        let deleted = cleanup_by_capacity(&conn, 2, &dir).unwrap();
-        assert_eq!(deleted, 1, "应删 1 条使总量降到 2MB");
+        let outcome = cleanup_by_capacity(&conn, 2, &dir).unwrap();
+        assert_eq!(outcome.deleted, 1, "应删 1 条使总量降到 2MB");
         assert_eq!(count_items(&conn), 2);
 
         let remaining = total_storage_bytes(&conn).unwrap();
@@ -318,8 +341,8 @@ mod tests {
         let dir = test_images_dir();
         make_item(&conn, "A", 0, 100); // 100 字节,远小于 50MB
 
-        let deleted = cleanup_by_capacity(&conn, 50, &dir).unwrap();
-        assert_eq!(deleted, 0);
+        let outcome = cleanup_by_capacity(&conn, 50, &dir).unwrap();
+        assert_eq!(outcome.deleted, 0);
     }
 
     #[test]
@@ -333,8 +356,8 @@ mod tests {
         make_item(&conn, "D", 2 * 86_400_000, 100);
         make_item(&conn, "E", 1 * 86_400_000, 100);
 
-        let deleted = cleanup_by_count(&conn, 3, &dir).unwrap();
-        assert_eq!(deleted, 2, "应删 2 条超限");
+        let outcome = cleanup_by_count(&conn, 3, &dir).unwrap();
+        assert_eq!(outcome.deleted, 2, "应删 2 条超限");
         assert_eq!(count_items(&conn), 3, "应剩 3 条");
 
         // 最旧的 A、B 被删,C/D/E 保留
@@ -354,8 +377,8 @@ mod tests {
         let dir = test_images_dir();
         make_item(&conn, "A", 0, 100);
 
-        let deleted = cleanup_by_count(&conn, 0, &dir).unwrap();
-        assert_eq!(deleted, 0);
+        let outcome = cleanup_by_count(&conn, 0, &dir).unwrap();
+        assert_eq!(outcome.deleted, 0);
     }
 
     #[test]
@@ -365,8 +388,8 @@ mod tests {
         make_item(&conn, "A", 0, 100);
         make_item(&conn, "B", 0, 100);
 
-        let deleted = cleanup_by_count(&conn, 10, &dir).unwrap();
-        assert_eq!(deleted, 0);
+        let outcome = cleanup_by_count(&conn, 10, &dir).unwrap();
+        assert_eq!(outcome.deleted, 0);
     }
 
     #[test]
@@ -433,8 +456,8 @@ mod tests {
         pin_by_title(&conn, "过期置顶");
 
         // 保留 1 天 → 两条都过期(10 天),但置顶的豁免
-        let deleted = cleanup_by_retention(&conn, 1, &dir).unwrap();
-        assert_eq!(deleted, 1, "只删 1 条(置顶的豁免)");
+        let outcome = cleanup_by_retention(&conn, 1, &dir).unwrap();
+        assert_eq!(outcome.deleted, 1, "只删 1 条(置顶的豁免)");
         assert_eq!(count_items(&conn), 1);
 
         // 剩下的应该是置顶的
@@ -485,8 +508,8 @@ mod tests {
 
         // 容量上限 1MB → 总 2MB 超限
         // 普通项只有「大B」,删它后总量 = 1MB(只剩置顶的 A)≤ 上限
-        let deleted = cleanup_by_capacity(&conn, 1, &dir).unwrap();
-        assert!(deleted >= 1, "应至少删 1 条普通项");
+        let outcome = cleanup_by_capacity(&conn, 1, &dir).unwrap();
+        assert!(outcome.deleted >= 1, "应至少删 1 条普通项");
         assert_eq!(count_items(&conn), 1, "只剩置顶的「大A」");
 
         let remaining: String = conn

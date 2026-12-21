@@ -177,8 +177,8 @@ fn cleanup_by_capacity_counts_image_bytes() {
     );
 
     // 上限 1MB < 1.5MB → 应删 1 条
-    let deleted = crate::storage::cleanup::cleanup_by_capacity(&conn, 1, &dir).unwrap();
-    assert_eq!(deleted, 1, "容量上限应因图片字节触发删 1 条");
+    let outcome = crate::storage::cleanup::cleanup_by_capacity(&conn, 1, &dir).unwrap();
+    assert_eq!(outcome.deleted, 1, "容量上限应因图片字节触发删 1 条");
     assert_eq!(
         crate::storage::cleanup::total_storage_bytes(&conn).unwrap(),
         0,
