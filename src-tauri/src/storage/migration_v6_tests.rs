@@ -51,7 +51,7 @@ fn conn_at_v5() -> Connection {
     conn
 }
 
-/// V6-1:存量图片行(有路径、size=0)回填为磁盘文件实际大小,版本到 6。
+/// 存量图片行(有路径、size=0)回填为磁盘文件实际大小,版本到 6。
 #[test]
 fn v5_to_v6_backfills_image_size_from_file() {
     let file = crate::test_support::TempFile::create("shitie-v6", "png", &[0u8; 1234]);
@@ -66,7 +66,7 @@ fn v5_to_v6_backfills_image_size_from_file() {
     assert_eq!(read_version(&conn).unwrap(), 6);
 }
 
-/// V6-2:文件读不到 → 该行保持 0,迁移整体仍成功(读盘错误不该挡住应用启动)。
+/// 文件读不到 → 该行保持 0,迁移整体仍成功(读盘错误不该挡住应用启动)。
 #[test]
 fn v6_missing_file_keeps_zero_and_succeeds() {
     let conn = conn_at_v5();
@@ -80,7 +80,7 @@ fn v6_missing_file_keeps_zero_and_succeeds() {
     assert_eq!(read_version(&conn).unwrap(), 6);
 }
 
-/// V6-3:只动「有 file_path 且 size=0」的行,其余行原样。
+/// 只动「有 file_path 且 size=0」的行,其余行原样。
 #[test]
 fn v6_only_touches_zero_size_file_rows() {
     let file_a = crate::test_support::TempFile::create("shitie-v6", "png", &[0u8; 100]);
@@ -101,7 +101,7 @@ fn v6_only_touches_zero_size_file_rows() {
     assert_eq!(read_size(&conn, d), 55, "(d) 无路径且非 0 → 不动");
 }
 
-/// V6-4:迁移完重跑一次,结果不变(不累加、版本不回退)。
+/// 迁移完重跑一次,结果不变(不累加、版本不回退)。
 #[test]
 fn v6_rerun_changes_nothing() {
     let file = crate::test_support::TempFile::create("shitie-v6", "png", &[0u8; 1234]);
@@ -117,7 +117,7 @@ fn v6_rerun_changes_nothing() {
     assert_eq!(read_version(&conn).unwrap(), 6);
 }
 
-/// V6-5:回填中途失败(触发器拦 UPDATE)→ 返回 Err、版本仍 5、size 仍 0;
+/// 回填中途失败(触发器拦 UPDATE)→ 返回 Err、版本仍 5、size 仍 0;
 /// 解除拦截后重跑能成功(不会卡死在半截)。
 #[test]
 fn v6_failure_rolls_back_version_and_sizes() {
@@ -147,7 +147,7 @@ fn v6_failure_rolls_back_version_and_sizes() {
     assert_eq!(read_version(&conn).unwrap(), 6);
 }
 
-/// V6-6:新库(版本 0)一路升到 v6,`images_dir` 传空路径也成功(无存量行,不会读盘)。
+/// 新库(版本 0)一路升到 v6,`images_dir` 传空路径也成功(无存量行,不会读盘)。
 #[test]
 fn fresh_db_reaches_v6_without_touching_images_dir() {
     let conn = init_db_in_memory_v1().expect("init v1 失败");

@@ -456,7 +456,7 @@ pub fn get_formats(conn: &Connection, id: i64) -> Result<Vec<FormatRow>, AppErro
 /// M2 图片场景:删 DB 行前,对该 item 的图片格式做引用计数删除
 /// (引用数 == 1 时删磁盘原图 + 缩略图)。`images_dir` 为图片根目录。
 pub fn delete(conn: &Connection, id: i64, images_dir: &Path) -> Result<(), AppError> {
-    // 第一道:置顶条目不允许删除(体检 I2)。必须在删磁盘图片/删 DB 行之前拦下,
+    // 第一道:置顶条目不允许删除。必须在删磁盘图片/删 DB 行之前拦下,
     // 否则置顶图片条目被拦时原图已经没了。
     ensure_not_pinned(conn, id)?;
 
@@ -882,12 +882,12 @@ mod tests {
     use super::*;
     use crate::storage::init_db_in_memory;
 
-    fn db() -> Connection {
+    pub(super) fn db() -> Connection {
         init_db_in_memory().expect("内存 DB 初始化应成功")
     }
 
     /// 测试用图片目录(这里的测试不实际写图;每次调用一个新目录,离开作用域自动删)。
-    fn test_images_dir() -> crate::test_support::TestDir {
+    pub(super) fn test_images_dir() -> crate::test_support::TestDir {
         crate::test_support::TestDir::new("clipboard-items-test")
     }
 
@@ -1396,10 +1396,10 @@ mod tests {
         assert_eq!(st, crate::storage::search::bigram_cjk("搜索测试文本"));
     }
 
-    // ===== PR review 补:图片引用计数 delete 端到端 =====
+    // ===== 图片引用计数 delete 端到端 =====
 
     /// 测试用 PNG(2x2 红色,通过 image crate 生成,可靠)。
-    fn test_png_bytes() -> Vec<u8> {
+    pub(super) fn test_png_bytes() -> Vec<u8> {
         use image::{ImageBuffer, Rgba};
         let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
             ImageBuffer::from_fn(2, 2, |_, _| Rgba([255, 0, 0, 255]));
@@ -1604,16 +1604,12 @@ mod tests {
             "清空后列表应为空"
         );
     }
-
-    // 大小记录测试(WP-6 F3)。不能用 #[path]:内联模块块的 #[path] 相对
-    // 「src/storage/items/tests/」解析且不做词法归一,该目录物理不存在,../ 打不出去;
-    // include! 相对 items.rs 自身所在目录(src/storage/)解析,直接指到与
-    // items_delete_tests.rs 同级的 items_size_tests.rs。内容内联为本子模块体,
-    // `use super::*;`(文件首行)照常指回 tests 模块,复用上面的私有助手。
-    mod size_tests {
-        include!("items_size_tests.rs");
-    }
 }
+
+// 大小记录测试(单独文件)
+#[cfg(test)]
+#[path = "items_size_tests.rs"]
+mod size_tests;
 
 #[cfg(test)]
 #[path = "items_delete_tests.rs"]

@@ -1,15 +1,14 @@
-// items 大小记录测试(WP-6 F3 入库半)。
+// items 大小记录测试。
 //
 // 目标:图片格式行入库时按磁盘文件大小记 `clipboard_formats.size`,
-// 「存储占用」与容量上限清理才认图片字节。存量数据回填是下一包(迁移),不在本文件范围。
+// 「存储占用」与容量上限清理才认图片字节。存量数据回填由迁移负责,不在本文件范围。
 //
-// 挂载点:items.rs 内联 `mod tests` 体内最后一行
-// (`mod size_tests { include!("items_size_tests.rs"); }`,见挂载处注释)。
-// 挂在 tests 里是为了 `use super::*;` 直接复用父模块的私有助手
-// `db()` / `test_images_dir()` / `test_png_bytes()`,不另复制临时目录助手。
-// 注:本文件经 include! 内联,不能用 //! 文档注释(宏展开不接受内部文档注释,E0753)。
+// 挂载点在 items.rs 末尾(`#[cfg(test)] #[path = "items_size_tests.rs"] mod size_tests;`)。
+// 助手 `db()` / `test_images_dir()` / `test_png_bytes()` 复用 items.rs `mod tests`
+// 的同名助手,不另复制临时目录助手。
 
 use super::*;
+use super::tests::{db, test_images_dir, test_png_bytes};
 
 // ===== format_row_size 纯函数 =====
 

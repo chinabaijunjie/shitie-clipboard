@@ -1,4 +1,4 @@
-//! delete 置顶拦截测试 — 置顶条目不允许删除(体检 I2)。
+//! delete 置顶拦截测试 — 置顶条目不允许删除。
 //!
 //! 拦截必须在删磁盘图片之前(items::delete 现在先删图片文件再删 DB 行),
 //! 否则置顶图片条目被拦下但原图已经没了 → delete_pinned_image_keeps_files_on_disk 钉这条。
