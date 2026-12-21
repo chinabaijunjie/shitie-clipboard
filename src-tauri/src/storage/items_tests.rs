@@ -1,5 +1,5 @@
-// 条目模块(items)的内联测试:原 items.rs 中 `#[cfg(test)] mod tests { ... }` 的内容整体搬出(仅去一层缩进,文字未改)。
-// 以 `#[path = "items_tests.rs"] mod tests;` 挂载为 items 的子模块,块内 `super` 仍指向 items。
+// 条目(items)模块的增删查测试。文件与另两份测试一起放在 storage/ 下,
+// 经 `#[path = "items_tests.rs"] mod tests;` 挂载为 items 的子模块,块内 `super` 指向 items。
 use super::*;
 use crate::storage::init_db_in_memory;
 
