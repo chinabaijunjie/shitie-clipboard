@@ -308,6 +308,14 @@
   }
 
   /**
+   * 设置页「向下滚动查看更多」的渐隐底:从窗口底色渐变到透明。
+   * 用窗口底色变量,三种主题 / 任意不透明度下都和背景接得上。
+   */
+  .scroll-hint-fade {
+    background: linear-gradient(to top, var(--window-bg) 30%, transparent);
+  }
+
+  /**
    * 隐形细滚动条(苹果风)—— 列表/设置区共用。
    * 颜色走 --scrollbar-thumb 变量,随主题切换。
    */

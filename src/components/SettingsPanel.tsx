@@ -25,6 +25,7 @@ import { isValidShortcut, parseKeyEvent, formatShortcut } from '@core/settings/s
 import type { Settings } from '@core/settings/models'
 import { ThemeSwitcher } from '@components/ThemeSwitcher'
 import { StorageStatsPanel } from '@components/StorageStatsPanel'
+import { useScrollBottomHint } from '@hooks/useScrollBottomHint'
 import { useStorageStats } from '@hooks/useStorageStats'
 
 interface SettingsPanelProps {
@@ -62,6 +63,8 @@ export function SettingsPanel({ settings, onUpdate, onBack }: SettingsPanelProps
   const [saved, setSaved] = useState<string | null>(null)
   const shortcutRef = useRef<HTMLDivElement>(null)
   const { stats, loading: statsLoading, clearAll } = useStorageStats()
+  // 「向下滚动查看更多」:内容折叠且用户还没滚过时,在滚动区底部给个提示
+  const { ref: scrollRef, onScroll, hintVisible } = useScrollBottomHint()
 
   // 读取 autostart 状态(直接调插件,不走 settings.json)
   // dev 构建下后端未注册 autostart 插件,跳过查询(否则报「插件不存在」错误)
@@ -192,7 +195,12 @@ export function SettingsPanel({ settings, onUpdate, onBack }: SettingsPanelProps
       </div>
 
       {/* 设置列表(分组 + 隐形细滚动条) */}
-      <div className="scrollbar-thin flex-1 overflow-y-auto px-3.5 py-1">
+      <div
+        ref={scrollRef}
+        onScroll={onScroll}
+        data-testid="settings-scroll"
+        className="scrollbar-thin flex-1 overflow-y-auto px-3.5 py-1"
+      >
         {/* --- 通用 --- */}
         <SettingGroupTitle>通用</SettingGroupTitle>
         <SettingRow
@@ -321,6 +329,18 @@ export function SettingsPanel({ settings, onUpdate, onBack }: SettingsPanelProps
           loading={statsLoading}
           onClear={clearAll}
         />
+
+        {/* 「向下滚动查看更多」:内容有折叠且还没滚过时才显示。
+            sticky 钉在滚动容器底部,必须是容器的直接子元素(别再包一层容器——那会动布局);
+            -mx-3.5 抵消容器左右内边距,让渐隐铺满整行。 */}
+        {hintVisible && (
+          <div
+            data-testid="settings-scroll-hint"
+            className="scroll-hint-fade pointer-events-none sticky bottom-0 -mx-3.5 flex h-8 items-end justify-center pb-1.5 select-none"
+          >
+            <span className="text-[10px] text-text-tertiary">向下滚动查看更多</span>
+          </div>
+        )}
       </div>
 
       {/* 底栏:错误提示 / 保存提示 —— 顶部半透明分隔线 */}
