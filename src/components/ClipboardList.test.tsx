@@ -117,3 +117,66 @@ describe('ClipboardList 行高统一(选中不展开)', () => {
     expect(onCopyBack).toHaveBeenCalledWith(0)
   })
 })
+
+describe('ClipboardList 图钉按钮(onTogglePin,补审 F6/I12)', () => {
+  // C-1:传了 onTogglePin → 每行都渲染可点按钮;置顶/未置顶的 aria 状态各就各位
+  it('传了 onTogglePin:已置顶行按钮 aria-label=取消置顶 + aria-pressed=true,未置顶行 aria-label=置顶 + aria-pressed=false', () => {
+    render(
+      <ClipboardList
+        items={[makeItem({ id: 1, title: '已置顶条', pinned: true }), makeItem({ id: 2, title: '未置顶条' })]}
+        selectedIndex={-1}
+        onTogglePin={() => {}}
+      />,
+    )
+    const unpinBtn = screen.getByRole('button', { name: '取消置顶' })
+    expect(unpinBtn).toHaveAttribute('aria-pressed', 'true')
+    const pinBtn = screen.getByRole('button', { name: '置顶' })
+    expect(pinBtn).toHaveAttribute('aria-pressed', 'false')
+    // aria-pressed 必须是字符串字面量(React 对 true 会写成 aria-pressed="true")
+    expect(unpinBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(pinBtn.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  // C-2:点图钉只切置顶,不触发行的单击选中;双击图钉不触发回填(stopPropagation 两处)
+  it('点图钉只调 onTogglePin(下标),不调 onSelect;双击图钉不调 onCopyBack', () => {
+    const onSelect = vi.fn()
+    const onCopyBack = vi.fn()
+    const onTogglePin = vi.fn()
+    render(
+      <ClipboardList
+        items={[makeItem({ id: 1, title: '甲' }), makeItem({ id: 2, title: '乙' })]}
+        selectedIndex={-1}
+        onSelect={onSelect}
+        onCopyBack={onCopyBack}
+        onTogglePin={onTogglePin}
+      />,
+    )
+    // 点第二行(乙)的图钉
+    fireEvent.click(screen.getAllByRole('button', { name: '置顶' })[1])
+    expect(onTogglePin).toHaveBeenCalledTimes(1)
+    expect(onTogglePin).toHaveBeenCalledWith(1)
+    expect(onSelect).not.toHaveBeenCalled()
+
+    // 双击同一颗图钉:onCopyBack 不得被行级 onDoubleClick 带出来
+    fireEvent.doubleClick(screen.getAllByRole('button', { name: '置顶' })[1])
+    expect(onCopyBack).not.toHaveBeenCalled()
+    expect(onTogglePin).toHaveBeenCalledTimes(1) // doubleClick 不再额外触发单击回调
+
+    // 行本身的单击选中仍照常工作(没被图钉的 stopPropagation 误伤)
+    fireEvent.click(screen.getAllByRole('listitem')[0])
+    expect(onSelect).toHaveBeenCalledWith(0)
+  })
+
+  // C-3:没传 onTogglePin → 回到纯展示:无按钮,已置顶行仍是静态图钉 aria-label=已置顶
+  it('没传 onTogglePin:不渲染任何按钮,已置顶行仍是静态图钉 aria-label=已置顶', () => {
+    const { container } = render(
+      <ClipboardList
+        items={[makeItem({ id: 1, title: '已置顶条', pinned: true }), makeItem({ id: 2, title: '未置顶条' })]}
+        selectedIndex={-1}
+      />,
+    )
+    expect(screen.queryByRole('button')).toBeNull()
+    // 静态图钉是带 aria-label 的 svg(lucide 图标),用属性选择器查
+    expect(container.querySelector('[aria-label="已置顶"]')).not.toBeNull()
+  })
+})

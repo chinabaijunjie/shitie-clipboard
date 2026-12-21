@@ -144,6 +144,15 @@ export function nextIndex(current: number, direction: -1 | 1, length: number): n
   return ((current + direction) % length + length) % length
 }
 
+/** 按键是否带着 ⌘ / ⌃ / ⌥(⇧ 不算:大写 P 靠它)。带这些修饰键时,删除 / 回填 / 置顶不响应 */
+export function hasCommandModifier(mods: {
+  metaKey: boolean
+  ctrlKey: boolean
+  altKey: boolean
+}): boolean {
+  return mods.metaKey || mods.ctrlKey || mods.altKey
+}
+
 interface SpotlightPanelProps {
   onOpenSettings: () => void
 }
@@ -376,6 +385,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
         }
         // 回车:列表空 → 不动;有选中 → 回填选中;无选中 → 回填结果第 0 条并设为选中
         else if (e.key === 'Enter') {
+          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+回车不回填(补审 I11:全局快捷键常占用)
           if (items.length === 0) return
           e.preventDefault()
           const target = selectedItem ?? items[0]
@@ -407,18 +417,21 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
           moveSelection(1)
           break
         case 'Enter':
+          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+回车不回填(补审 I11)
           if (items.length === 0) return
           e.preventDefault()
           if (selectedItem) void handleCopyBack(selectedItem.id)
           break
         case 'Backspace':
         case 'Delete':
+          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+⌫ 不删(补审 F11:误触删条目最疼)
           if (items.length === 0) return
           e.preventDefault()
           if (selectedItem) void handleDelete(selectedItem.id)
           break
         case 'p':
         case 'P':
+          if (hasCommandModifier(e)) return // ⌘/⌃/⌥+P 不置顶(⇧ 放行:大写 P 靠它,补审 S14)
           if (items.length === 0) return
           e.preventDefault()
           if (selectedItem) void handleTogglePin(selectedItem.id)
@@ -537,6 +550,13 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
                 onCopyBack={(index) => {
                   const id = items[index]?.id
                   if (id !== undefined) void handleCopyBack(id)
+                }}
+                onTogglePin={(index) => {
+                  // 点图钉 = 选中这一行 + 切换置顶(和键盘 P 的区别只是选中由这次点击决定)
+                  const item = items[index]
+                  if (!item) return
+                  setSelectedId(item.id)
+                  void handleTogglePin(item.id)
                 }}
               />
             )}

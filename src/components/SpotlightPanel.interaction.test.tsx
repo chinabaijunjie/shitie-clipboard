@@ -24,7 +24,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import { SpotlightPanel } from '@components/SpotlightPanel'
+import { SpotlightPanel, hasCommandModifier } from '@components/SpotlightPanel'
 
 // listen mock:捕获 clipboard://added 与 window://shown 的回调(分别存进
 // fakeBackend.state.listenCallback / shownCallback,供用例手动触发后端 emit);
@@ -619,5 +619,93 @@ describe('面板呼出复位选中(window://shown)与搜索框属性', () => {
     expect(await screen.findByText('图片丙', { selector: 'li span' })).toBeInTheDocument()
     expect(callsOf('list_items').at(-1)?.args).toMatchObject({ kinds: ['image'] }) // 重拉带筛选口径
     expect(selectedRowTitle()).toBe('图片丙') // 选中落筛选结果第 0 条
+  })
+})
+
+describe('带修饰键时删除 / 回填 / 置顶不响应(补审 I11/F11/S14)', () => {
+  // K-1:纯函数判定口径——⌘ / ⌃ / ⌥ 任一为真即命中;⇧ 单独按下不算(大写 P 靠它),全假也不算。
+  it('hasCommandModifier:⌘ / ⌃ / ⌥ 任一为真 → true;只有 ⇧ → false;全假 → false', () => {
+    expect(hasCommandModifier({ metaKey: true, ctrlKey: false, altKey: false })).toBe(true)
+    expect(hasCommandModifier({ metaKey: false, ctrlKey: true, altKey: false })).toBe(true)
+    expect(hasCommandModifier({ metaKey: false, ctrlKey: false, altKey: true })).toBe(true)
+    // 用变量传参绕开对象字面量的多余属性检查:⇧ 在真实键盘事件上存在,但不在判定入参里
+    const shiftOnly = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: true }
+    expect(hasCommandModifier(shiftOnly)).toBe(false)
+    expect(hasCommandModifier({ metaKey: false, ctrlKey: false, altKey: false })).toBe(false)
+  })
+
+  // K-2:选中一条按 ⌘+⌫ → 删除不响应,列表不少行
+  it('选中一条按 ⌘+⌫:delete_item 调用数为 0,列表不少行', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+    expect(selectedRowTitle()).toBe('第一条') // 第 0 行已自动选中
+
+    await user.keyboard('{Meta>}{Backspace}{/Meta}')
+    await settleMountDebounce() // 留时间窗:若误触发删除会被记录
+    expect(callsOf('delete_item')).toHaveLength(0)
+    expect(document.querySelectorAll('li[data-index]')).toHaveLength(3) // 列表不少行
+    expect(selectedRowTitle()).toBe('第一条') // 选中也没被挪走
+  })
+
+  // K-3:选中一条按 ⌥+回车 → 回填不响应
+  it('选中一条按 ⌥+回车:copy_back 调用数为 0', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+    expect(selectedRowTitle()).toBe('第一条')
+
+    await user.keyboard('{Alt>}{Enter}{/Alt}')
+    await settleMountDebounce()
+    expect(callsOf('copy_back')).toHaveLength(0)
+    expect(callsOf('hide_window')).toHaveLength(0) // 回填连带藏窗一并没发生
+    expect(selectedRowTitle()).toBe('第一条')
+  })
+
+  // K-4:选中一条按 ⌃+P → 置顶不响应(⌃ 不放行)
+  it('选中一条按 ⌃+P:toggle_pin 调用数为 0', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+    expect(selectedRowTitle()).toBe('第一条')
+
+    await user.keyboard('{Control>}P{/Control}')
+    await settleMountDebounce()
+    expect(callsOf('toggle_pin')).toHaveLength(0)
+  })
+
+  // K-5:选中一条按 ⇧+P(大写 P)→ ⇧ 放行,置顶照常
+  it('选中一条按 ⇧+P(大写 P):toggle_pin 照常被调(⇧ 放行)', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+    expect(selectedRowTitle()).toBe('第一条')
+
+    await user.keyboard('{Shift>}P{/Shift}')
+    await waitFor(() => expect(callsOf('toggle_pin')).toHaveLength(1))
+    expect(callsOf('toggle_pin')[0]?.args).toEqual({ id: 1 })
+    await waitFor(() => expect(selectedRowTitle()).toBe('第一条')) // 置顶重排后选中跟随条目
+  })
+
+  // K-6:搜索框聚焦时按 ⌘+回车 → 回填不响应(聚焦分支同口径拦截)
+  it('搜索框聚焦时按 ⌘+回车:copy_back 调用数为 0', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    fakeBackend.state.calls = []
+
+    const input = getSearchInput()
+    await user.click(input)
+    expect(document.activeElement).toBe(input)
+
+    await user.keyboard('{Meta>}{Enter}{/Meta}')
+    await settleMountDebounce()
+    expect(callsOf('copy_back')).toHaveLength(0)
+    expect(callsOf('hide_window')).toHaveLength(0)
+    expect(input.value).toBe('') // 搜索词也没被动过(没有被当作打字输入)
   })
 })

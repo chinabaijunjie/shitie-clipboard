@@ -28,6 +28,8 @@ interface ClipboardListProps {
   onSelect?: (index: number) => void
   /** 选中条目被双击时触发(回填到剪贴板并关闭窗口) */
   onCopyBack?: (index: number) => void
+  /** 点某一行的图钉时触发(切换置顶;没传就不渲染可点的图钉) */
+  onTogglePin?: (index: number) => void
 }
 
 /** 列表项预览的最大字符数(单行截断;完整内容在右侧预览面板展示) */
@@ -46,7 +48,7 @@ function formatTime(epochMs: number): string {
   return `${h}:${m}`
 }
 
-export function ClipboardList({ items, selectedIndex, onSelect, onCopyBack }: ClipboardListProps) {
+export function ClipboardList({ items, selectedIndex, onSelect, onCopyBack, onTogglePin }: ClipboardListProps) {
   // 选中索引变化时,自动把选中项滚动到可视区(block:nearest 只在不可见时滚,避免抖动)
   useEffect(() => {
     if (selectedIndex < 0) return
@@ -99,7 +101,7 @@ export function ClipboardList({ items, selectedIndex, onSelect, onCopyBack }: Cl
               columnGap: '8px',
             }}
             className={cn(
-              'mx-2 my-1 cursor-default overflow-hidden rounded-card px-3.5 py-2.5',
+              'group mx-2 my-1 cursor-default overflow-hidden rounded-card px-3.5 py-2.5',
               'list-item transition-[background,transform] duration-fast ease-out-strong',
               'active:scale-[0.985]',
               isSelected ? 'text-primary' : 'text-foreground/90',
@@ -173,12 +175,35 @@ export function ClipboardList({ items, selectedIndex, onSelect, onCopyBack }: Cl
               )}>
                 {formatTime(item.lastCopiedAt)}
               </span>
-              {item.pinned && (
-                <Pin
-                  className="h-3.5 w-3.5 shrink-0"
-                  style={{ color: '#e8c87a', fill: '#e8c87a' }}
-                  aria-label="已置顶"
-                />
+              {onTogglePin ? (
+                <button
+                  type="button"
+                  aria-label={item.pinned ? '取消置顶' : '置顶'}
+                  aria-pressed={item.pinned}
+                  onClick={(e) => {
+                    e.stopPropagation() // 别触发行的单击选中(选中由面板在 onTogglePin 里做)
+                    onTogglePin(index)
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()} // 别触发行的双击回填
+                  data-selected={isSelected || undefined}
+                  className={cn(
+                    'shrink-0 rounded-full p-0.5 transition-opacity duration-fast ease-out-strong',
+                    item.pinned
+                      ? 'opacity-100'
+                      : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-[selected=true]:opacity-100',
+                  )}
+                  style={{ color: '#e8c87a', fill: item.pinned ? '#e8c87a' : 'none' }}
+                >
+                  <Pin className="h-3.5 w-3.5" aria-hidden />
+                </button>
+              ) : (
+                item.pinned && (
+                  <Pin
+                    className="h-3.5 w-3.5 shrink-0"
+                    style={{ color: '#e8c87a', fill: '#e8c87a' }}
+                    aria-label="已置顶"
+                  />
+                )
               )}
             </div>
           </li>
