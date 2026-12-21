@@ -15,11 +15,9 @@
  * ItemPreviewPanel,键盘导航边界计算在 nextIndex 纯函数(可单测)。
  */
 import { useCallback, useRef, useState } from 'react'
-import { Settings, Search, Type, FileText, Image as ImageIcon, Layers, Link2, FileCode } from 'lucide-react'
+import { Search } from 'lucide-react'
 
 import { TAURI_EVENTS } from '@core/events'
-import { APP_VERSION } from '@core/constants'
-import { cn } from '@lib/utils'
 import { useClipboardItems } from '@hooks/useClipboardItems'
 import { useTauriEvent } from '@hooks/useTauriEvent'
 import { useWatcherListenFailed, useWatcherStopped } from '@hooks/useWatcherStopped'
@@ -27,7 +25,9 @@ import { useItemFullText } from '@hooks/useItemFullText'
 import { ClipboardList } from '@components/ClipboardList'
 import { ItemPreviewPanel } from '@components/ItemPreviewPanel'
 import { statusIndicator } from '@components/spotlight/status'
-import { StatusIndicatorView } from '@components/spotlight/StatusIndicatorView'
+import { PanelHeader } from '@components/spotlight/PanelHeader'
+import { TypeFilterRow } from '@components/spotlight/TypeFilterRow'
+import { PanelFooter } from '@components/spotlight/PanelFooter'
 import { useProbeStatus } from '@components/spotlight/useProbeStatus'
 import { useShortcutStatus } from '@components/spotlight/useShortcutStatus'
 import { useActionError } from '@components/spotlight/useActionError'
@@ -40,17 +40,6 @@ import { usePanelKeyboard } from '@components/spotlight/usePanelKeyboard'
 export type { ProbeStatus, StatusKind, StatusIndicator } from '@components/spotlight/status'
 export { WATCHER_STOPPED_LABEL, SHORTCUT_FAILED_LABEL, EVENTS_FAILED_LABEL, statusIndicator } from '@components/spotlight/status'
 export { nextIndex, hasCommandModifier } from '@components/spotlight/keyboard'
-
-/** 类型筛选 tag 配置
- *  filter 值:content_kind 直接用名称;子类型用 'subtype:link' / 'subtype:markdown' */
-const TYPE_TAGS = [
-  { filter: 'text', label: '文字', icon: Type },
-  { filter: 'image', label: '图片', icon: ImageIcon },
-  { filter: 'file', label: '文件', icon: FileText },
-  { filter: 'mixed', label: '混合', icon: Layers },
-  { filter: 'subtype:link', label: '链接', icon: Link2 },
-  { filter: 'subtype:markdown', label: 'Markdown', icon: FileCode },
-] as const
 
 interface SpotlightPanelProps {
   onOpenSettings: () => void
@@ -87,6 +76,17 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
       void loadMore()
     }
   }, [hasMore, loadingMore, loadMore])
+
+  const handleToggleKind = useCallback((filter: string) => {
+    const active = kindFilter.includes(filter)
+    const next = active
+      ? kindFilter.filter((k) => k !== filter)
+      : [...kindFilter, filter]
+    setKindFilter(next)
+    // 保持「选中第 0 条」口径,但存的是当前列表第 0 条的 id
+    // (筛选结果出来后若它不在结果里,由回落规则自然落到结果的第 0 条)
+    setSelectedId(items[0]?.id ?? null)
+  }, [kindFilter, items, setKindFilter, setSelectedId])
 
   const { hidePanel, handleCopyBack, handleDelete, handleTogglePin } = usePanelActions({
     items,
@@ -139,32 +139,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     <div
       className="glass-window flex h-full w-full flex-col text-foreground"
     >
-      {/* 顶栏:标题 + 设置 + 状态
-          - data-tauri-drag-region 支持拖动窗口(整条顶栏可拖)
-          - select-none 防止文字被选中
-          - Windows 失焦问题在 Rust 端 handle_window_event 用 50ms 去抖解决 */}
-      <div
-        data-tauri-drag-region
-        className="flex items-center justify-between px-3.5 py-2.5 select-none"
-      >
-        <span
-          data-tauri-drag-region
-          className="text-xs font-semibold tracking-tightish select-none text-foreground"
-        >
-          拾贴
-        </span>
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={onOpenSettings}
-            className="flex h-5 w-5 items-center justify-center rounded-card-small text-text-secondary transition-colors duration-fast ease-out-strong hover:bg-hover hover:text-foreground"
-            title="设置"
-            aria-label="设置"
-          >
-            <Settings className="h-3.5 w-3.5" aria-hidden />
-          </button>
-          <StatusIndicatorView status={status} onOpenSettings={onOpenSettings} />
-        </div>
-      </div>
+      <PanelHeader status={status} onOpenSettings={onOpenSettings} />
 
       {/* 中间区:左列表栏(~70%) + 右预览栏(30%) */}
       <div className="flex min-h-0 flex-1">
@@ -192,36 +167,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
               )}
             </div>
 
-            {/* 类型筛选 tag 行(全部未选中 = 不过滤;选中 = 只显示对应类型) */}
-            <div className="mt-1.5 flex items-center gap-1 overflow-x-auto scrollbar-thin">
-              {TYPE_TAGS.map((tag) => {
-                const active = kindFilter.includes(tag.filter)
-                return (
-                  <button
-                    key={tag.filter}
-                    onClick={() => {
-                      const next = active
-                        ? kindFilter.filter((k) => k !== tag.filter)
-                        : [...kindFilter, tag.filter]
-                      setKindFilter(next)
-                      // 保持「选中第 0 条」口径,但存的是当前列表第 0 条的 id
-                      // (筛选结果出来后若它不在结果里,由回落规则自然落到结果的第 0 条)
-                      setSelectedId(items[0]?.id ?? null)
-                    }}
-                    className={cn(
-                      'flex shrink-0 items-center gap-1 rounded-card-small px-2 py-0.5 text-[10px] font-medium',
-                      'transition-colors duration-fast ease-out-strong',
-                      active
-                        ? 'bg-primary text-primary-foreground'
-                        : 'text-text-tertiary hover:bg-hover hover:text-foreground',
-                    )}
-                  >
-                    <tag.icon className="h-2.5 w-2.5" aria-hidden />
-                    {tag.label}
-                  </button>
-                )
-              })}
-            </div>
+            <TypeFilterRow kindFilter={kindFilter} onToggleKind={handleToggleKind} />
           </div>
 
           {/* 列表区(可滚动 + 隐形细滚动条 + 禁止横向溢出;触底自动加载下一页) */}
@@ -274,27 +220,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
         </div>
       </div>
 
-      {/* 底栏:快捷键提示(左) + 版本号(右) / 操作错误 —— 顶部半透明分隔线 */}
-      <div className="flex select-none items-center justify-between border-t border-divider px-3.5 py-1.5 text-[10px]">
-        {actionError ? (
-          <span className="text-destructive">{actionError}</span>
-        ) : (
-          <span className="text-text-tertiary">
-            <kbd className="mx-0.5 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px] text-badge-text">↑↓</kbd>
-            {' '}导航{' · '}
-            <kbd className="mx-0.5 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px] text-badge-text">⏎</kbd>
-            <kbd className="mx-0.5 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px] text-badge-text">双击</kbd>
-            {' '}回填{' · '}
-            <kbd className="mx-0.5 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px] text-badge-text">⌫</kbd>
-            {' '}删除{' · '}
-            <kbd className="mx-0.5 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px] text-badge-text">P</kbd>
-            {' '}置顶{' · '}
-            <kbd className="mx-0.5 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px] text-badge-text">/</kbd>
-            {' '}搜索
-          </span>
-        )}
-        <kbd className="shrink-0 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px]" style={{ color: 'var(--badge-gold)' }}>v{APP_VERSION}</kbd>
-      </div>
+      <PanelFooter actionError={actionError} />
     </div>
   )
 }
