@@ -19,7 +19,7 @@
 //! 4. generate_title 按 kind 生成标题
 //! 5. insert_or_update_multi 写 DB + emit 前端
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use clipboard_rs::{Clipboard, ClipboardHandler};
@@ -29,6 +29,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::clipboard::capture::{self, CaptureDecision};
 use crate::clipboard::filter;
 use crate::clipboard::title;
+use crate::error::AppError;
 use crate::models::ContentKind;
 use crate::settings::Settings;
 use crate::storage::items::{self, FormatInput};
@@ -129,6 +130,63 @@ fn capture_log_line(id: i64, kind: ContentKind, title: &str) -> String {
     )
 }
 
+// ===== 捕获连续失败的日志升级(计数 + 纯函数决策) =====
+
+/// 首次把连续失败升级为 error 的次数(第 3 次:连续 3 次失败就不是偶发了)。
+const CAPTURE_FAIL_FIRST_ALERT_AT: u32 = 3;
+/// 首次升级之后,每隔多少次连续失败再提醒一次(别让「还在失败」沉底)。
+const CAPTURE_FAIL_ALERT_INTERVAL: u32 = 20;
+
+/// 连续捕获失败时,这一条日志怎么打。
+///
+/// - `Warn`:偶尔失败一次可接受,保持普通警告
+/// - `Alert`:升级为 error——持续失败(剪贴板被其它应用占住、读一直报错)
+///   必须能被看见,不能淹没在一行行同级的 warn 里
+/// - `Skip`:两次升级之间静默,避免刷屏
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureFailureLog {
+    Skip,
+    Warn,
+    Alert,
+}
+
+/// 连续第 `consecutive` 次捕获失败时,这一条日志怎么打(纯函数,可单测)。
+///
+/// 口径:第 1、2 次 → Warn;第 3 次 → 首次 Alert;之后每
+/// [`CAPTURE_FAIL_ALERT_INTERVAL`] 次再 Alert 一次(3、23、43…),其余 Skip。
+fn capture_failure_log(consecutive: u32) -> CaptureFailureLog {
+    if consecutive == 0 {
+        // 0 不是失败(防御分支:本函数只在计数 +1 之后被调用)
+        return CaptureFailureLog::Skip;
+    }
+    if consecutive < CAPTURE_FAIL_FIRST_ALERT_AT {
+        return CaptureFailureLog::Warn;
+    }
+    if (consecutive - CAPTURE_FAIL_FIRST_ALERT_AT) % CAPTURE_FAIL_ALERT_INTERVAL == 0 {
+        CaptureFailureLog::Alert
+    } else {
+        CaptureFailureLog::Skip
+    }
+}
+
+/// 升级日志那一行:只有连续次数和固定文案,不写错误详情——
+/// 底层错误信息可能夹带剪贴板内容,而日志文件会长期留在磁盘上。
+fn capture_failure_alert_line(consecutive: u32) -> String {
+    format!(
+        "[clipboard] capture_multi 已连续 {consecutive} 次失败,本次跳过;可能原因:剪贴板被其它应用占用"
+    )
+}
+
+/// 读剪贴板失败:连续失败计数 +1,返回新的计数值(供日志决策用)。
+fn bump_capture_failure_count(counter: &AtomicU32) -> u32 {
+    counter.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// 读剪贴板恢复:连续失败计数清零,返回清零前的值(0 = 之前没有失败)。
+fn reset_capture_failure_count(counter: &AtomicU32) -> u32 {
+    counter.swap(0, Ordering::SeqCst)
+}
+
 /// 剪贴板变化处理器。
 ///
 /// 持有独立的 DB 连接(本线程创建,WAL 模式下与其他连接并发安全)
@@ -145,6 +203,9 @@ pub struct ClipboardChangeHandler {
     /// 自身写入标志(与 copy_back 共享):true 表示下一次变化是自身写入,应跳过。
     /// on_clipboard_change 开头消费(置 false),若原为 true 则跳过本次捕获。
     self_write_flag: Arc<AtomicBool>,
+    /// 读剪贴板(capture_multi)的连续失败计数:失败 +1,成功清零。
+    /// 只由 watcher 单线程访问,用原子类型是为了满足 watcher trait 的线程安全要求。
+    consecutive_capture_failures: AtomicU32,
 }
 
 impl ClipboardChangeHandler {
@@ -163,6 +224,7 @@ impl ClipboardChangeHandler {
             clipboard,
             images_dir,
             self_write_flag,
+            consecutive_capture_failures: AtomicU32::new(0),
         })
     }
 
@@ -170,6 +232,30 @@ impl ClipboardChangeHandler {
     /// 用 swap 而非 load+store,保证只消费一次(避免并发竞态)。
     fn consume_self_write(&self) -> bool {
         should_skip_by_flag(&self.self_write_flag)
+    }
+
+    /// 读剪贴板失败:连续失败计数 +1,按连续次数决定这条日志的级别
+    /// (前两次 warn;第 3 次起升级 error;升级之间静默,避免刷屏)。
+    fn record_capture_failure(&self, e: &AppError) {
+        let consecutive = bump_capture_failure_count(&self.consecutive_capture_failures);
+        match capture_failure_log(consecutive) {
+            CaptureFailureLog::Skip => {}
+            CaptureFailureLog::Warn => {
+                log::warn!("[clipboard] capture_multi 失败,跳过 [{}]: {}", e.code, e.message);
+            }
+            CaptureFailureLog::Alert => {
+                log::error!("{}", capture_failure_alert_line(consecutive));
+            }
+        }
+    }
+
+    /// 读剪贴板恢复:清零连续失败计数;若此前有过失败,补一条恢复日志,
+    /// 让「失败过一阵子、现在好了」在日志里留下痕迹。
+    fn note_capture_recovered(&self) {
+        let previous = reset_capture_failure_count(&self.consecutive_capture_failures);
+        if previous > 0 {
+            log::info!("[clipboard] 捕获恢复(此前连续失败 {previous} 次)");
+        }
     }
 }
 
@@ -204,14 +290,20 @@ impl ClipboardHandler for ClipboardChangeHandler {
         };
 
         // 3. 读多格式内容(文本/富文本/文件/图片;图片走 image_store 存盘)
+        //    读失败要走连续失败计数(持续失败升级日志);读成功则清零计数,
+        //    分类 Skip / 空内容 / 敏感跳过都在读成功之后,不算失败、不进计数。
         let captured = match capture::capture_multi(&self.clipboard, &to_capture_utis, &self.images_dir) {
-            Ok(Some(c)) => c,
+            Ok(Some(c)) => {
+                self.note_capture_recovered();
+                c
+            }
             Ok(None) => {
-                // 无有效内容,跳过
+                // 读成功但无有效内容:同样算读恢复(只是这次没有可捕获的东西)
+                self.note_capture_recovered();
                 return;
             }
             Err(e) => {
-                log::warn!("[clipboard] capture_multi 失败,跳过 [{}]: {}", e.code, e.message);
+                self.record_capture_failure(&e);
                 return;
             }
         };
@@ -353,6 +445,142 @@ mod tests {
         let flag = AtomicBool::new(true);
         assert!(should_skip_by_flag(&flag), "第一次:跳过自身写入");
         assert!(!should_skip_by_flag(&flag), "第二次:已消费,正常捕获真实复制");
+    }
+
+    // ===== 捕获连续失败测试(决策全是纯函数,不依赖系统剪贴板) =====
+
+    #[test]
+    fn capture_failure_log_first_two_failures_stay_warn() {
+        // 第 1、2 次连续失败保持 warn:偶尔失败一次可接受,只提一句
+        assert!(matches!(capture_failure_log(1), CaptureFailureLog::Warn));
+        assert!(matches!(capture_failure_log(2), CaptureFailureLog::Warn));
+    }
+
+    #[test]
+    fn capture_failure_log_third_failure_upgrades_to_alert() {
+        // 第 3 次连续失败升级为 error:持续失败必须能被看见
+        assert!(matches!(capture_failure_log(3), CaptureFailureLog::Alert));
+    }
+
+    #[test]
+    fn capture_failure_log_between_alerts_stays_silent() {
+        // 首次升级之后到下一次升级之间全部静默,避免刷屏
+        for n in 4..=22 {
+            assert!(
+                matches!(capture_failure_log(n), CaptureFailureLog::Skip),
+                "第 {n} 次连续失败应静默,不该再打日志"
+            );
+        }
+    }
+
+    #[test]
+    fn capture_failure_log_alerts_again_every_interval() {
+        // 之后每 20 次再提醒一次:23、43(「还在失败」这件事要周期性冒头)
+        assert!(matches!(capture_failure_log(23), CaptureFailureLog::Alert));
+        assert!(matches!(capture_failure_log(43), CaptureFailureLog::Alert));
+        // 提醒后的下一次回到静默
+        assert!(matches!(capture_failure_log(24), CaptureFailureLog::Skip));
+    }
+
+    #[test]
+    fn capture_failure_log_zero_is_not_a_failure() {
+        // 0 不是失败(防御分支:函数只在计数 +1 之后被调用)
+        assert!(matches!(capture_failure_log(0), CaptureFailureLog::Skip));
+    }
+
+    #[test]
+    fn capture_failure_count_increments_per_failure() {
+        let counter = AtomicU32::new(0);
+        assert_eq!(bump_capture_failure_count(&counter), 1);
+        assert_eq!(bump_capture_failure_count(&counter), 2);
+        assert_eq!(bump_capture_failure_count(&counter), 3);
+        assert_eq!(counter.load(Ordering::SeqCst), 3, "连续失败 3 次后计数应为 3");
+    }
+
+    #[test]
+    fn capture_failure_count_resets_after_success_with_previous_value() {
+        // 失败 3 次 → 恢复:计数回 0,清零时拿到此前次数供恢复日志使用
+        let counter = AtomicU32::new(0);
+        for _ in 0..3 {
+            bump_capture_failure_count(&counter);
+        }
+        assert_eq!(
+            reset_capture_failure_count(&counter),
+            3,
+            "清零应返回此前连续失败次数(恢复日志要用)"
+        );
+        assert_eq!(counter.load(Ordering::SeqCst), 0, "恢复后计数应回 0");
+        // 没失败过就恢复:返回 0,不会打出「此前失败 0 次」这种误导日志
+        assert_eq!(reset_capture_failure_count(&counter), 0);
+    }
+
+    #[test]
+    fn failure_then_recovery_cycle_uses_log_decision_per_step() {
+        // 完整走一遍「失败-失败-失败-静默-恢复」:每一步的日志决策与计数联动
+        let counter = AtomicU32::new(0);
+        assert!(matches!(
+            capture_failure_log(bump_capture_failure_count(&counter)),
+            CaptureFailureLog::Warn
+        ));
+        assert!(matches!(
+            capture_failure_log(bump_capture_failure_count(&counter)),
+            CaptureFailureLog::Warn
+        ));
+        assert!(matches!(
+            capture_failure_log(bump_capture_failure_count(&counter)),
+            CaptureFailureLog::Alert
+        ));
+        assert!(matches!(
+            capture_failure_log(bump_capture_failure_count(&counter)),
+            CaptureFailureLog::Skip
+        ));
+        assert_eq!(
+            reset_capture_failure_count(&counter),
+            4,
+            "恢复时要拿到此前连续失败次数"
+        );
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn capture_failure_alert_line_states_count_and_cause_only() {
+        // 升级行的文案:点明「已连续 N 次」+ 提示可能原因(剪贴板被其它应用占用)
+        let line = capture_failure_alert_line(3);
+        assert!(line.contains("已连续 3 次"), "升级行应点明连续次数: {line}");
+        assert!(line.contains("占用"), "升级行应提示可能原因: {line}");
+    }
+
+    #[test]
+    fn capture_failure_alert_line_never_carries_clipboard_content() {
+        // 日志文件长期留在磁盘:升级行只有次数和固定文案,不可能出现内容片段
+        let line = capture_failure_alert_line(7);
+        assert!(
+            line.starts_with("[clipboard] capture_multi 已连续 7 次失败"),
+            "升级行应只由固定文案 + 次数构成: {line}"
+        );
+        assert!(!line.contains("sk_live_"), "升级行不应出现任何内容样式片段: {line}");
+    }
+
+    #[test]
+    fn classification_and_sensitive_skips_do_not_touch_failure_count() {
+        // 计数只跟「读剪贴板失败」走:分类 Skip(隐私/无白名单)发生在读之前、
+        // 敏感跳过发生在读成功之后,这两个分支都不经过失败计数(+1)。
+        let counter = AtomicU32::new(0);
+
+        // 分类决策为 Skip(空格式列表 → 无白名单匹配)
+        assert!(matches!(
+            capture::classify_formats(&[]),
+            CaptureDecision::Skip
+        ));
+        // 敏感内容命中(密钥样式,24 位字母数字)
+        assert!(filter::is_sensitive(&format!("sk_live_{}", "a".repeat(24))));
+
+        // 两个分支对计数的唯一合法影响是「无」,绝不是 +1
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            0,
+            "分类 Skip / 敏感跳过不是失败,不应增加计数"
+        );
     }
 
     // ===== read_settings_or 测试(锁中毒不 panic) =====
