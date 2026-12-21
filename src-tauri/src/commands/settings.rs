@@ -283,7 +283,7 @@ mod tests {
         assert!(should_run_cleanup(7, 50));
     }
 
-    // ===== 保存设置后的联动清理(调小上限立刻清一次,补审 F13) =====
+    // ===== 保存设置后的联动清理(调小上限立刻清一次) =====
 
     #[test]
     fn cleanup_limits_changed_only_when_a_limit_changes() {
@@ -529,7 +529,7 @@ mod tests {
         );
     }
 
-    // ===== 快捷键注册状态(WP-9 契约轮:改快捷键失败后的状态归因)=====
+    // ===== 快捷键注册状态(改快捷键失败后的状态归因)=====
 
     #[test]
     fn shortcut_error_after_failed_change_rollback_ok_is_none() {

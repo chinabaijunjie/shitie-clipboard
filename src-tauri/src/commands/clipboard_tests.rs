@@ -11,8 +11,8 @@ use super::*;
         items::insert_or_update(&conn, "第一条", &dir).unwrap();
         items::insert_or_update(&conn, "第二条", &dir).unwrap();
         items::insert_or_update(&conn, "第三条", &dir).unwrap();
-        // 排序不依赖墙钟:三条的 last_copied_at 固定成 1000/2000/3000(带数字的字面量,
-        // 按标题定位,断言各恰好命中 1 行);
+        // 排序不依赖墙钟:三条的 last_copied_at 固定成 1000/2000/3000(远小于真实纪元毫秒的确定值);
+        // UPDATE 按标题定位,断言各恰好命中 1 行;
         // update_last_copied_at 写的是真实时钟(当前纪元毫秒),必然大于 3000
         for (title, ts) in [("第一条", 1000), ("第二条", 2000), ("第三条", 3000)] {
             let updated = conn

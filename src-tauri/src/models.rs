@@ -267,7 +267,7 @@ mod tests {
         assert_eq!(serde_json::to_string(&ContentKind::Mixed).unwrap(), "\"mixed\"");
     }
 
-    // ===== ShortcutStatus(WP-9 契约轮:快捷键注册状态)=====
+    // ===== ShortcutStatus =====
 
     #[test]
     fn shortcut_status_from_none_is_registered() {
