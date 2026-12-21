@@ -22,13 +22,13 @@
 
 ### macOS
 
-1. 从 [Releases](../../releases) 下载 `拾贴_x.x.x_aarch64.dmg`(Apple Silicon)或 `x64.dmg`(Intel)
+1. 从 [Releases](../../releases) 下载 `Shitie_x.x.x_aarch64.dmg`(Apple Silicon)或 `x64.dmg`(Intel)
 2. 打开 DMG,拖动「拾贴」到 Applications
 3. 首次打开:右键 → 打开(未签名需手动放行)
 
 ### Windows
 
-1. 下载 `拾贴_x.x.x_x64-setup.exe`
+1. 下载 `Shitie_x.x.x_x64-setup.exe`
 2. 运行安装,SmartScreen 警告点「仍要运行」
 
 ## 🛠️ 技术栈
