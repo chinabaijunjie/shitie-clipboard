@@ -33,6 +33,7 @@ use commands::clipboard::{clear_history, copy_back, delete_item, get_item_text, 
 use commands::ping::ping;
 use commands::settings::{get_settings, update_settings};
 use commands::shortcut_status::get_shortcut_status;
+use error::{codes, AppError};
 use tauri::{Manager, Window};
 
 /// 应用全局状态。
@@ -68,15 +69,53 @@ pub struct AppState {
     shortcut_error: Mutex<Option<String>>,
 }
 
+/// 拿数据库连接的锁(command 路径用;不依赖 AppState,便于用内存库 + 毒锁夹具单测)。
+///
+/// 🔒 锁中毒契约:返回 `INTERNAL_ERROR` 而不是 panic——持有者 panic 之后锁即中毒,
+/// 若在这里连锁 panic,后续每一个用数据库的命令(列表/搜索/回填/删除/统计/清空/改设置)
+/// 都会跟着炸,常驻应用直接消失;返回错误最多让前端拿到一次报错。
+/// 与 settings / shortcut_error 两把锁在命令路径上的「中毒 → 记日志 → 返回错误码」同一策略。
+fn lock_db(
+    mutex: &Mutex<rusqlite::Connection>,
+) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, AppError> {
+    mutex.lock().map_err(|_| {
+        log::error!("[db] 数据库连接 Mutex 中毒(持有者 panic),命令中止");
+        AppError::new(
+            codes::INTERNAL_ERROR,
+            "数据库连接锁中毒(持有者 panic),请重启应用",
+        )
+    })
+}
+
+/// 从带锁的应用状态读一个值:锁中毒时记 error 日志并返回 fallback。
+///
+/// 窗口/启动路径的调用方是事件回调与 setup,错误码没处传,只能按默认值继续跑;
+/// 但中毒必须留痕——与 clipboard/handler.rs::read_settings_or 同一口径,
+/// 本函数是这一口径在两个平台外调用点的共用实现,避免再各自复制一份。
+pub(crate) fn lock_or_log<T, R>(
+    mutex: &Mutex<T>,
+    context: &str,
+    fallback: R,
+    read: impl FnOnce(&T) -> R,
+) -> R {
+    match mutex.lock() {
+        Ok(guard) => read(&guard),
+        Err(_) => {
+            log::error!("[state] {context} Mutex 中毒,按默认值继续");
+            fallback
+        }
+    }
+}
+
 impl AppState {
     /// 获取 db 连接的锁(command handler 用)。
     ///
     /// ⚠️ 短时持有:command 跑在 tokio 线程,持锁期间会阻塞其他 command。
     /// 命令都是毫秒级查询,可接受。
-    pub fn db(&self) -> std::sync::MutexGuard<'_, rusqlite::Connection> {
-        self.db
-            .lock()
-            .expect("DB Mutex 中毒(持有者 panic)")
+    ///
+    /// 🔒 锁中毒契约:中毒返回 `INTERNAL_ERROR` 而不是 panic,见 [`lock_db`]。
+    pub fn db(&self) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, AppError> {
+        lock_db(&self.db)
     }
 
     /// 图片存储根目录(delete 图片引用计数删除 / copy_back 图片回填用)。
@@ -326,10 +365,7 @@ pub fn run() {
             let launch_visible = app
                 .try_state::<AppState>()
                 .map(|s| {
-                    s.settings()
-                        .lock()
-                        .map(|gs| gs.launch_visible)
-                        .unwrap_or(true)
+                    lock_or_log(s.settings(), "launch_visible 读取", true, |gs| gs.launch_visible)
                 })
                 .unwrap_or(true);
 
@@ -430,6 +466,57 @@ mod tests {
         assert!(
             !std::path::Path::new(&test_key).exists(),
             "测试锁文件应随守卫一起删掉: {test_key}"
+        );
+    }
+
+    // ===== DB 锁中毒契约(命令路径不 panic,向上传播错误)=====
+
+    #[test]
+    fn lock_db_poisoned_returns_internal_error_with_restart_hint() {
+        let poisoned = test_support::poisoned_db_mutex();
+        let err = lock_db(&poisoned).unwrap_err();
+        assert_eq!(
+            err.code,
+            codes::INTERNAL_ERROR,
+            "锁中毒应返回 INTERNAL_ERROR,而不是 panic"
+        );
+        assert!(
+            err.message.contains("重启"),
+            "文案要告诉用户该怎么办(重启应用),实际: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn lock_db_healthy_returns_usable_guard() {
+        let mutex = Mutex::new(storage::init_db_in_memory().expect("内存 DB 初始化应成功"));
+        let guard = lock_db(&mutex).expect("健康锁应拿到 guard");
+        let one: i64 = guard
+            .query_row("SELECT 1", [], |r| r.get(0))
+            .expect("经 guard 查询应成功");
+        assert_eq!(one, 1, "拿到的 guard 应可用于查询");
+    }
+
+    // ===== 锁中毒兜底 helper(窗口/启动路径:记日志后按默认值继续)=====
+
+    #[test]
+    fn lock_or_log_poisoned_returns_fallback_not_panic() {
+        let poisoned = test_support::poisoned_settings_mutex();
+        assert!(
+            lock_or_log(&poisoned, "测试读取", true, |s| s.launch_visible),
+            "锁中毒应返回 fallback=true,而不是 panic"
+        );
+    }
+
+    #[test]
+    fn lock_or_log_healthy_reads_value_through_lock() {
+        let mutex = Mutex::new(settings::Settings {
+            launch_visible: false,
+            ..settings::Settings::default()
+        });
+        assert!(
+            !lock_or_log(&mutex, "测试读取", true, |s| s.launch_visible),
+            "健康锁应读到锁内的值,而不是 fallback"
         );
     }
 }

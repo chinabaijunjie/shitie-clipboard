@@ -222,7 +222,7 @@ pub fn setup_panel<R: Runtime>(app: &AppHandle<R>) {
     let resign_handle = app.clone();
     handler.window_did_resign_key(move |_notification| {
         // 复用 window_control 的统一 hide 入口(guard 一致管理)
-        let hide_on_blur = crate::window_control::read_hide_on_blur_pub(&resign_handle);
+        let hide_on_blur = crate::window_control::read_hide_on_blur(&resign_handle);
         if crate::window_control::should_hide_on_blur(hide_on_blur) {
             crate::window_control::hide_main_window(&resign_handle);
         }

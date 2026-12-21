@@ -467,7 +467,7 @@ pub fn list_items(
     let effective_limit = effective_list_limit(state.settings(), limit)?;
     // kinds: 空 Vec 或 None = 不过滤
     let kinds_ref = kinds.filter(|ks| !ks.is_empty());
-    let conn = state.db();
+    let conn = state.db()?;
     list_page_with_conn(
         &conn,
         effective_limit,
@@ -483,7 +483,7 @@ pub fn delete_item(
     state: State<'_, crate::AppState>,
     id: i64,
 ) -> Result<(), AppError> {
-    let conn = state.db();
+    let conn = state.db()?;
     delete_item_with_conn(&conn, id, state.images_dir())
 }
 
@@ -493,7 +493,7 @@ pub fn toggle_pin(
     state: State<'_, crate::AppState>,
     id: i64,
 ) -> Result<bool, AppError> {
-    let conn = state.db();
+    let conn = state.db()?;
     items::toggle_pin(&conn, id)
 }
 
@@ -508,7 +508,7 @@ pub fn search_items(
     offset: Option<i64>,
     kinds: Option<Vec<String>>,
 ) -> Result<ListPage, AppError> {
-    let conn = state.db();
+    let conn = state.db()?;
     // kinds: 空 Vec 或 None = 不过滤
     let kinds_ref = kinds.filter(|ks| !ks.is_empty());
     search_page_with_conn(
@@ -529,7 +529,7 @@ pub fn get_item_text(
     state: State<'_, crate::AppState>,
     id: i64,
 ) -> Result<String, AppError> {
-    let conn = state.db();
+    let conn = state.db()?;
     get_item_text_with_conn(&conn, id)
 }
 
@@ -551,7 +551,7 @@ pub fn copy_back(
     state: State<'_, crate::AppState>,
     id: i64,
 ) -> Result<String, AppError> {
-    let conn = state.db();
+    let conn = state.db()?;
     // 准备阶段还没碰剪贴板,不需要自身写入标志
     let prepared = prepare_copy_back(&conn, id, state.images_dir())?;
     // 只有「写剪贴板」这一步在自身写入标志的保护内
@@ -579,14 +579,14 @@ pub fn storage_stats_with_conn(conn: &Connection) -> Result<StorageStats, AppErr
 /// 存储统计(设置面板「存储」模块用)。
 #[tauri::command]
 pub fn get_storage_stats(state: State<'_, crate::AppState>) -> Result<StorageStats, AppError> {
-    let conn = state.db();
+    let conn = state.db()?;
     storage_stats_with_conn(&conn)
 }
 
 /// 清空所有历史(DB + 图片文件)。
 #[tauri::command]
 pub fn clear_history(state: State<'_, crate::AppState>) -> Result<(), AppError> {
-    let conn = state.db();
+    let conn = state.db()?;
     let count = items::delete_all(&conn, state.images_dir())?;
     log::info!("[commands] 用户手动清空历史,删除 {} 条", count);
     Ok(())

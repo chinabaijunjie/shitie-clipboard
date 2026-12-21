@@ -18,6 +18,18 @@ pub(crate) fn poisoned_settings_mutex() -> Mutex<Settings> {
     mutex
 }
 
+/// 造一个已中毒的 `Mutex<Connection>`(内存库):持锁期间 panic,锁即中毒
+/// (catch_unwind 吞掉这一次 panic,只留毒锁给被测对象)。
+pub(crate) fn poisoned_db_mutex() -> Mutex<rusqlite::Connection> {
+    let mutex =
+        Mutex::new(crate::storage::init_db_in_memory().expect("内存 DB 初始化应成功"));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = mutex.lock().expect("测试辅助:先拿锁");
+        panic!("故意 panic 使锁中毒");
+    }));
+    mutex
+}
+
 /// 名字里的唯一后缀:进程号 + 纳秒时间戳 + 进程内自增序号。
 /// 本机墙钟只有微秒精度,并行的测试会拿到同一个纳秒值,唯一性靠序号兜底。
 fn unique_suffix() -> String {

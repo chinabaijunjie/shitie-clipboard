@@ -271,8 +271,9 @@ pub fn update_settings(
     drop(current); // 显式释放锁(虽然 drop guard 也行,这里清晰)
 
     // 联动:上限变了就立刻按新设置清一次(放锁之后做,别挡住监听线程读设置)
+    let conn = state.db()?;
     cleanup_after_settings_update(
-        &state.db(),
+        &conn,
         &old_settings,
         &new_settings,
         state.images_dir(),

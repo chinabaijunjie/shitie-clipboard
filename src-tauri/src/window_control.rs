@@ -106,7 +106,11 @@ pub fn should_notify_window_shown(was_visible: Option<bool>) -> bool {
     !was_visible.unwrap_or(false)
 }
 
-/// 通知前端「面板已显示」(面板发起显示时发出,前端据此把选中复位到第 0 条)。
+/// 通知前端「面板已显示」(面板发起显示时发出)。
+///
+/// 前端收到后做两件事(SpotlightPanel 的 WINDOW_SHOWN 处理):把选中复位到第 0 条;
+/// 退出残留搜索、回到全量列表(resetToFullList)——搜索态下失焦隐藏不清搜索词,
+/// 靠这次呼出清掉,避免呼出后回车回填的是旧搜索结果。
 ///
 /// 事实说明:macOS 上面板实际显示要晚 PANEL_SHOW_DELAY(macos_panel.rs),
 /// 事件在发起显示时就发出,不是等面板真的显示出来才发。
@@ -117,6 +121,20 @@ fn notify_window_shown<R: Runtime>(app: &AppHandle<R>) {
     if let Err(e) = app.emit(WINDOW_SHOWN_EVENT, ()) {
         log::error!("[window] 发送面板已显示事件失败: {e}");
     }
+}
+
+/// 先读可见性、再执行显示;返回「显示之前是否已可见」。
+///
+/// 顺序是契约:show 之后再读,macOS 上面板已可见,永远读到「已可见」,
+/// 「不可见 → 可见」的转变永远检测不到,`window://shown` 不会发出,
+/// 呼出复位 / 清残留搜索整体失效。
+fn show_after_reading_visibility(
+    read: impl FnOnce() -> Option<bool>,
+    show: impl FnOnce(),
+) -> Option<bool> {
+    let was_visible = read();
+    show();
+    was_visible
 }
 
 /// 显示主窗口。
@@ -131,27 +149,32 @@ fn notify_window_shown<R: Runtime>(app: &AppHandle<R>) {
 /// ⚠️ macOS 绝不能用 `set_focus()`(底层 makeKeyAndOrderFront + activateIgnoringOtherApps:YES,
 /// 会激活 app → 切到 app 的 Space → 全屏应用被挤走)。
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
-    // 显示之前先读可见性:判断这次是「新的呼出」还是「已可见时再显示」
-    let was_visible = app
-        .get_webview_window(MAIN_WINDOW)
-        .and_then(|win| win.is_visible().ok());
-    #[cfg(target_os = "macos")]
-    {
-        crate::macos_panel::show_panel(app);
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        if let Some(win) = app.get_webview_window(MAIN_WINDOW) {
-            if let Err(e) = win.show() {
-                log::warn!("[window] show 失败: {e}");
+    let was_visible = show_after_reading_visibility(
+        // 显示之前先读可见性:判断这次是「新的呼出」还是「已可见时再显示」
+        || app
+            .get_webview_window(MAIN_WINDOW)
+            .and_then(|win| win.is_visible().ok()),
+        || {
+            #[cfg(target_os = "macos")]
+            {
+                crate::macos_panel::show_panel(app);
             }
-            if let Err(e) = win.set_focus() {
-                log::warn!("[window] set_focus 失败: {e}");
+            #[cfg(not(target_os = "macos"))]
+            {
+                if let Some(win) = app.get_webview_window(MAIN_WINDOW) {
+                    if let Err(e) = win.show() {
+                        log::warn!("[window] show 失败: {e}");
+                    }
+                    if let Err(e) = win.set_focus() {
+                        log::warn!("[window] set_focus 失败: {e}");
+                    }
+                }
             }
-        }
-    }
-    // 这一处调用没有单测守护(判断本身在 should_notify_window_shown 里测;这里需要真实窗口),由实弹走查覆盖。
-    // 仅「不可见 → 可见」时发 window://shown,前端把选中复位到第 0 条;
+        },
+    );
+    // 顺序契约由 show_after_reading_visibility 守护(read 先于 show,有单测锁定);
+    // 「发不发」的判断本身在 should_notify_window_shown 里测,emit 需要真实窗口,由实弹走查覆盖。
+    // 仅「不可见 → 可见」时发 window://shown,前端把选中复位到第 0 条、退出残留搜索回到全量列表;
     // 已可见时(托盘「显示剪贴板」)不发,保留用户手工选中的那条
     if should_notify_window_shown(was_visible) {
         notify_window_shown(app);
@@ -224,21 +247,17 @@ pub fn handle_window_event<R: Runtime>(event: &WindowEvent, app: &AppHandle<R>) 
     }
 }
 
-/// 从 AppState 读取 hide_on_blur 设置(pub 版本,供 macos_panel delegate 回调用)。
-pub fn read_hide_on_blur_pub<R: Runtime>(app: &AppHandle<R>) -> bool {
-    read_hide_on_blur(app)
-}
-
-/// 从 AppState 读取 hide_on_blur 设置。
-fn read_hide_on_blur<R: Runtime>(app: &AppHandle<R>) -> bool {
-    if let Some(state) = app.try_state::<crate::AppState>() {
-        let guard = state.settings();
-        guard
-            .lock()
-            .map(|s| s.hide_on_blur)
-            .unwrap_or(true) // Mutex 中毒时用默认值(true = 失焦隐藏)
-    } else {
-        true // AppState 还没初始化(setup 早期)→ 用默认值
+/// 从 AppState 读取 hide_on_blur 设置(失焦隐藏 delegate 回调用)。
+///
+/// AppState 还没初始化(setup 早期)→ 用默认值;设置锁中毒 → 记 error 日志后
+/// 用默认值 true(失焦隐藏)。调用方是窗口事件回调,错误码没处传,兜底必须留痕
+/// (经 crate::lock_or_log,与 clipboard/handler.rs::read_settings_or 同一口径)。
+pub fn read_hide_on_blur<R: Runtime>(app: &AppHandle<R>) -> bool {
+    match app.try_state::<crate::AppState>() {
+        Some(state) => {
+            crate::lock_or_log(state.settings(), "hide_on_blur 读取", true, |s| s.hide_on_blur)
+        }
+        None => true, // AppState 还没初始化(setup 早期)→ 用默认值
     }
 }
 
@@ -292,5 +311,34 @@ mod tests {
     fn should_notify_window_shown_unknown_visibility() {
         // 可见性读不到 → 按刚呼出处理,发(宁可多复位一次,不让呼出复位失效)
         assert_eq!(should_notify_window_shown(None), true);
+    }
+
+    // ===== show_after_reading_visibility(「先读可见性再显示」的顺序契约)=====
+
+    #[test]
+    fn show_after_reading_visibility_reads_before_showing() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let was_visible = show_after_reading_visibility(
+            || {
+                calls.borrow_mut().push("read");
+                Some(false)
+            },
+            || calls.borrow_mut().push("show"),
+        );
+        assert_eq!(
+            calls.into_inner(),
+            vec!["read", "show"],
+            "必须先读可见性再显示:show 之后再读,macOS 上面板已可见,永远读到「已可见」"
+        );
+        assert_eq!(was_visible, Some(false), "read 的读数应原样返回");
+    }
+
+    #[test]
+    fn show_after_reading_visibility_passes_visibility_through() {
+        // Some(false)/Some(true)/None 三种读数都要原样传出,判断交给 should_notify_window_shown
+        for expected in [Some(false), Some(true), None] {
+            let was = show_after_reading_visibility(|| expected, || {});
+            assert_eq!(was, expected, "{expected:?} 应原样传出");
+        }
     }
 }
