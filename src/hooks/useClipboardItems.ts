@@ -100,7 +100,7 @@ export function matchesKindFilter(
  * - 置顶条目:移到置顶区最前
  * - 普通条目:移到普通区最前(不越过置顶区)
  *
- * M3:回填后将该条移到最前(与后端 UPDATE last_copied_at 对齐)。
+ * 回填后将该条移到最前(与后端 UPDATE last_copied_at 对齐)。
  * 若 id 不存在,返回原列表(不变)。
  */
 export function moveToFront(items: ClipboardItem[], id: number): ClipboardItem[] {
@@ -149,7 +149,7 @@ export interface UseClipboardItemsResult {
   search: (query: string) => Promise<void>
   /** 立即退出搜索模式并回到全量列表(面板呼出复位专用)。不在搜索模式时空转。失败置 error、不向上抛。 */
   resetToFullList: () => Promise<void>
-  /** 把指定 id 的条目移到列表最前(M3:回填后前置)。同步更新本地列表。 */
+  /** 把指定 id 的条目移到列表最前(回填后前置)。同步更新本地列表。 */
   moveToFront: (id: number) => void
   /** 切换置顶状态(置顶/取消置顶)。同步更新本地列表排序。失败抛错给调用方处理。 */
   togglePin: (id: number) => Promise<void>
@@ -362,7 +362,7 @@ export function useClipboardItems(): UseClipboardItemsResult {
     await reload()
   }, [reload])
 
-  // M3:把指定 id 的条目移到列表最前(回填后前置)
+  // 把指定 id 的条目移到列表最前(回填后前置)
   const moveToFrontAction = useCallback((id: number) => {
     setItems((prev) => moveToFront(prev, id))
   }, [])

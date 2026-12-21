@@ -1,8 +1,8 @@
 /**
  * ClipboardList 组件测试
  *
- * 阶段A(预览面板规划):行高统一回归 —— 选中不展开三行 / 图片不放大,
- * 完整内容由右侧预览面板展示(见 wiki/dev/preview-panel-plan.md)。
+ * 行高统一回归 —— 选中不展开三行 / 图片不放大,
+ * 完整内容由右侧预览面板展示。
  */
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'

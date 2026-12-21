@@ -32,17 +32,17 @@ export const InvokeErrorCode = {
   UNKNOWN: 'UNKNOWN',
   /** 内部错误(服务端异常) */
   INTERNAL_ERROR: 'INTERNAL_ERROR',
-  /** 资源不存在(M1:剪贴板条目 id 查不到) */
+  /** 资源不存在(剪贴板条目 id 查不到) */
   NOT_FOUND: 'NOT_FOUND',
   /** 写剪贴板失败(copy_back 写回失败) */
   CLIPBOARD_WRITE_FAILED: 'CLIPBOARD_WRITE_FAILED',
-  /** 读剪贴板失败(M2:多格式捕获读剪贴板失败) */
+  /** 读剪贴板失败(多格式捕获读剪贴板失败) */
   CLIPBOARD_READ_FAILED: 'CLIPBOARD_READ_FAILED',
-  /** 设置加载失败(M3:读 settings.json 失败) */
+  /** 设置加载失败(读 settings.json 失败) */
   SETTINGS_LOAD_FAILED: 'SETTINGS_LOAD_FAILED',
-  /** 设置更新失败(M3:写 settings.json 失败) */
+  /** 设置更新失败(写 settings.json 失败) */
   SETTINGS_UPDATE_FAILED: 'SETTINGS_UPDATE_FAILED',
-  /** 快捷键注册失败(M3:global-shortcut register 失败) */
+  /** 快捷键注册失败(global-shortcut register 失败) */
   SHORTCUT_REGISTER_FAILED: 'SHORTCUT_REGISTER_FAILED',
   /** 对置顶条目做了不允许的操作(删除)。置顶条目须先取消置顶才能删除 */
   ITEM_PINNED: 'ITEM_PINNED',

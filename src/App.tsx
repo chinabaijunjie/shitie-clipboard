@@ -4,7 +4,7 @@
  * Spotlight 风格应用:无 SetupGate 启动守卫(Rust 即时启动,不需要等 sidecar 解压)。
  * 后端就绪探活由 SpotlightPanel 内部 invoke ping 完成。
  *
- * M3:加视图切换(main ↔ settings)。单窗口不需要路由,用 state 控制。
+ * 加视图切换(main ↔ settings)。单窗口不需要路由,用 state 控制。
  * 多主题切换:settings.theme 变化时 → applyTheme 同步 DOM + localStorage(纠正启动时的缓存)。
  */
 import { useEffect, useState } from 'react'

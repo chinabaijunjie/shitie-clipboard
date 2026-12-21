@@ -7,7 +7,7 @@
  * - 装配 useClipboardItems(数据)+ ClipboardList(列表)+ ItemPreviewPanel(预览)
  * - 布局:顶/底栏跨全宽,中间左列表(~70%)/ 右预览(30%)
  * - 键盘交互:↑↓ 导航 / ⏎ 回填 / ⌫ 删除
- * - 探活:M0 遗留的 ping 探活(列表加载成功即代表就绪)
+ * - 探活:ping 探活(列表加载成功即代表就绪)
  *
  * 探活机制(constraints.md「Tauri v2 setup 时序坑」):用 invoke 调通即就绪。
  *
@@ -29,7 +29,7 @@ import { useItemFullText } from '@hooks/useItemFullText'
 import { ClipboardList } from '@components/ClipboardList'
 import { ItemPreviewPanel } from '@components/ItemPreviewPanel'
 
-/** 探活状态(M0 遗留):checking 探活中 / ready 就绪 / timeout 超时 */
+/** 探活状态:checking 探活中 / ready 就绪 / timeout 超时 */
 export type ProbeStatus = 'checking' | 'ready' | 'timeout'
 
 /** 右上角状态位的呈现种类。stopped = 监听线程已停止(优先于一切探活状态);events = 事件监听注册失败(仅次于 stopped);shortcut = 快捷键没注册成功(排在 stopped、events 之后) */
@@ -274,7 +274,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     if (actionErrorTimerRef.current !== null) window.clearTimeout(actionErrorTimerRef.current)
   }, [])
 
-  // 探活:M0 遗留逻辑,列表加载成功即代表后端就绪
+  // 探活:列表加载成功即代表后端就绪
   useEffect(() => {
     let cancelled = false
     const deadline = window.setTimeout(() => {
@@ -359,7 +359,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
       if (!item) return
       try {
         await call<string>('copy_back', { id: item.id })
-        // M3:回填成功后 → 前置该 item(移到最前)+ 隐藏窗口
+        // 回填成功后 → 前置该 item(移到最前)+ 隐藏窗口
         moveToFront(item.id)
         // 搜索模式下回填:清空搜索(回退全列表)
         if (searchText) {
