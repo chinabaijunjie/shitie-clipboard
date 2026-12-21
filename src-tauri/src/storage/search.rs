@@ -358,20 +358,9 @@ mod tests {
     use crate::storage::init_db_in_memory;
     use crate::storage::items;
 
-    /// 测试用 images_dir(临时目录,搜索测试不实际写图,但 fill_image_fields 签名要求传)。
-    fn test_images_dir() -> std::path::PathBuf {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "clipboard-search-test-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// 测试用图片目录(搜索测试不实际写图,只是 fill_image_fields 的签名要求传;每次调用一个新目录,离开作用域自动删)。
+    fn test_images_dir() -> crate::test_support::TestDir {
+        crate::test_support::TestDir::new("clipboard-search-test")
     }
 
     /// 准备带 search_text + FTS 的测试 DB,并插入若干条目。

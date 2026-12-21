@@ -235,19 +235,9 @@ mod tests {
         .unwrap();
     }
 
-    fn test_images_dir() -> std::path::PathBuf {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "clipboard-cleanup-test-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// 测试用图片目录(每次调用一个新目录,离开作用域自动删)。
+    fn test_images_dir() -> crate::test_support::TestDir {
+        crate::test_support::TestDir::new("clipboard-cleanup-test")
     }
 
     fn count_items(conn: &Connection) -> usize {

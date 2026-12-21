@@ -13,25 +13,9 @@ fn db() -> Connection {
     init_db_in_memory().expect("内存 DB 初始化应成功")
 }
 
-/// 测试用 images_dir(独立前缀 `clipboard-items-deltest-`,便于测后清理甄别)。
-fn test_images_dir() -> std::path::PathBuf {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "clipboard-items-deltest-{}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// 测完删掉自己建的临时目录(失败会留 panic 残留,变异跑完后按前缀手工清)。
-fn cleanup_dir(dir: &std::path::Path) {
-    let _ = std::fs::remove_dir_all(dir);
+/// 测试用图片目录(每次调用一个新目录,离开作用域自动删)。
+fn test_images_dir() -> crate::test_support::TestDir {
+    crate::test_support::TestDir::new("clipboard-items-deltest")
 }
 
 /// 测试用 PNG(2x2 红色,通过 image crate 生成,可靠)。样板同 items.rs tests。
@@ -68,7 +52,6 @@ fn delete_pinned_returns_item_pinned_and_keeps_row() {
 
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM clipboard_items"), 1, "条目行应保留");
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM clipboard_formats"), 1, "formats 行应保留");
-    cleanup_dir(&dir);
 }
 
 /// 用例 2:置顶 → 取消置顶 → delete → Ok,行数归 0。
@@ -82,7 +65,6 @@ fn delete_after_unpin_succeeds() {
 
     delete(&conn, item.id, &dir).unwrap();
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM clipboard_items"), 0);
-    cleanup_dir(&dir);
 }
 
 /// 用例 3:置顶图片条目 delete 被拦时,磁盘原图与缩略图零改动;
@@ -119,7 +101,6 @@ fn delete_pinned_image_keeps_files_on_disk() {
     delete(&conn, item.id, &images_dir).unwrap();
     assert!(!orig_path.exists(), "删除后原图应清除");
     assert!(!thumb_path.exists(), "删除后缩略图应清除");
-    cleanup_dir(&images_dir);
 }
 
 /// 钉「删不存在的 id 仍返回 Ok」:COALESCE 查询对不存在的行返回 0(pinned=0),放行。
@@ -128,5 +109,4 @@ fn delete_nonexistent_still_ok_with_pinned_check() {
     let conn = db();
     let dir = test_images_dir();
     delete(&conn, 9999, &dir).unwrap();
-    cleanup_dir(&dir);
 }
