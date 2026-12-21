@@ -227,7 +227,7 @@ interface SpotlightPanelProps {
 }
 
 export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
-  const { items, loading, error, listenFailed, total, hasMore, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, moveToFront, togglePin } = useClipboardItems()
+  const { items, loading, error, listenFailed, total, hasMore, loadingMore, loadMoreFailed, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, moveToFront, togglePin } = useClipboardItems()
   // 监听线程是否已停止:应用级状态(useWatcherStopped 模块级闩锁),不随本面板卸载丢失
   const watcherStopped = useWatcherStopped()
   // 这条通道自己的订阅重试耗尽仍失败:stopped 警告送不到,必须提示用户重启应用
@@ -661,10 +661,16 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
                 }}
               />
             )}
-            {/* 触底加载指示:加载中 / 已全部加载(total 仅在非空时有意义) */}
+            {/* 触底加载指示:加载中… / 加载失败，下滑重试 / ↓ 继续下滑加载更多 / 已加载全部 N 条(total 仅在非空时有意义) */}
             {!error && !loading && items.length > 0 && (
               <p className="py-2 text-center text-[10px] text-text-tertiary select-none">
-                {loadingMore ? '加载中…' : hasMore ? '↓ 继续下滑加载更多' : `已加载全部 ${total} 条`}
+                {loadingMore
+                  ? '加载中…'
+                  : loadMoreFailed && hasMore
+                    ? '加载失败，下滑重试'
+                    : hasMore
+                      ? '↓ 继续下滑加载更多'
+                      : `已加载全部 ${total} 条`}
               </p>
             )}
           </div>

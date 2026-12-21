@@ -79,6 +79,8 @@ export function ClipboardList({ items, selectedIndex, onSelect, onCopyBack, onTo
         const isSelected = index === selectedIndex
         const isImage = isImageItem(item)
         const isFile = isFileItem(item)
+        // 图片与文件条目的次行都是磁盘路径,渲染完全一致,只差取值字段
+        const detailPath = isImage ? item.imagePath : item.fileUrl
 
         return (
           <li
@@ -117,44 +119,26 @@ export function ClipboardList({ items, selectedIndex, onSelect, onCopyBack, onTo
               />
             ) : (() => {
               // 图片走缩略图分支,这里渲染类型图标(元数据与预览面板共用 @core/type-meta)
-              const Icon = getTypeMeta(item).icon
-              const color = getTypeMeta(item).color
+              const { icon: Icon, color } = getTypeMeta(item)
               return <Icon className="h-4 w-4 shrink-0" style={{ color }} aria-hidden />
             })()}
 
             {/* 列2:主内容 —— 统一单行截断(选中不展开,完整内容在右侧预览面板)
                 图片:两行 — 第一行尺寸(title),第二行原图路径 */}
-            {isImage ? (
+            {isImage || isFile ? (
               <div className="flex min-w-0 flex-col gap-0.5">
                 <span className="truncate text-xs" title={item.title}>
                   {item.title}
                 </span>
-                {item.imagePath && (
+                {detailPath && (
                   <span
                     className={cn(
                       'truncate text-[10px]',
                       isSelected ? 'text-text-secondary' : 'text-text-tertiary',
                     )}
-                    title={item.imagePath}
+                    title={detailPath}
                   >
-                    {item.imagePath}
-                  </span>
-                )}
-              </div>
-            ) : isFile ? (
-              <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="truncate text-xs" title={item.title}>
-                  {item.title}
-                </span>
-                {item.fileUrl && (
-                  <span
-                    className={cn(
-                      'truncate text-[10px]',
-                      isSelected ? 'text-text-secondary' : 'text-text-tertiary',
-                    )}
-                    title={item.fileUrl}
-                  >
-                    {item.fileUrl}
+                    {detailPath}
                   </span>
                 )}
               </div>
@@ -192,7 +176,7 @@ export function ClipboardList({ items, selectedIndex, onSelect, onCopyBack, onTo
                       ? 'opacity-100'
                       : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-[selected=true]:opacity-100',
                   )}
-                  style={{ color: '#e8c87a', fill: item.pinned ? '#e8c87a' : 'none' }}
+                  style={{ color: 'var(--badge-gold)', fill: item.pinned ? 'var(--badge-gold)' : 'none' }}
                 >
                   <Pin className="h-3.5 w-3.5" aria-hidden />
                 </button>
@@ -200,7 +184,7 @@ export function ClipboardList({ items, selectedIndex, onSelect, onCopyBack, onTo
                 item.pinned && (
                   <Pin
                     className="h-3.5 w-3.5 shrink-0"
-                    style={{ color: '#e8c87a', fill: '#e8c87a' }}
+                    style={{ color: 'var(--badge-gold)', fill: 'var(--badge-gold)' }}
                     aria-label="已置顶"
                   />
                 )

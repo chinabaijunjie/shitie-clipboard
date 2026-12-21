@@ -143,6 +143,8 @@ export interface UseClipboardItemsResult {
   hasMore: boolean
   /** 正在加载下一页 */
   loadingMore: boolean
+  /** 最近一次「加载下一页」失败(界面据此提示下滑重试;下一次成功或回到第 0 页时清除) */
+  loadMoreFailed: boolean
   /** 加载下一页(滚动触底/键盘接近尾部时调用;重复调用有防重入保护) */
   loadMore: () => Promise<void>
   /** 当前搜索查询(null = 非搜索模式,显示全列表) */
@@ -171,6 +173,7 @@ export function useClipboardItems(): UseClipboardItemsResult {
   const [listenFailed, setListenFailed] = useState(false)
   const [total, setTotal] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [loadMoreFailed, setLoadMoreFailed] = useState(false)
   const [searchQuery, setSearchQuery] = useState<string | null>(null)
   const [kindFilter, setKindFilterState] = useState<string[]>([])
   // ref 跟踪最新值,让 listen 回调、reload、loadMore(闭包只建一次)能读到当前值
@@ -196,6 +199,8 @@ export function useClipboardItems(): UseClipboardItemsResult {
   const reload = useCallback(async () => {
     setLoading(true)
     setError(null)
+    // 回到第 0 页意味着上一页的失败已无关紧要,触底提示一并复位
+    setLoadMoreFailed(false)
     try {
       const q = searchQueryRef.current
       const kinds = kindFilterRef.current
@@ -213,7 +218,7 @@ export function useClipboardItems(): UseClipboardItemsResult {
   }, [])
 
   // 加载下一页(触底/键盘接近尾部调用)。
-  // 失败不弹错误屏(列表已在展示,追加失败仅记录日志,保留 hasMore 让用户可再触发重试)。
+  // 失败不弹错误屏(列表已在展示):记录日志并置 loadMoreFailed(界面据此提示下滑重试),保留 hasMore 让用户可再触发重试。
   const loadMore = useCallback(async () => {
     if (loadingMoreRef.current) return
     const existing = itemsRef.current
@@ -231,8 +236,10 @@ export function useClipboardItems(): UseClipboardItemsResult {
       const page = ListPageSchema.parse(raw)
       setItems((prev) => mergePage(prev, page.items))
       setTotal(page.total)
+      setLoadMoreFailed(false)
     } catch (e) {
       console.error('[clipboard] 加载下一页失败:', e)
+      setLoadMoreFailed(true)
     } finally {
       loadingMoreRef.current = false
       setLoadingMore(false)
@@ -360,5 +367,5 @@ export function useClipboardItems(): UseClipboardItemsResult {
     )
   }, [])
 
-  return { items, loading, error, listenFailed, total, hasMore: items.length < total, loadingMore, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, moveToFront: moveToFrontAction, togglePin }
+  return { items, loading, error, listenFailed, total, hasMore: items.length < total, loadingMore, loadMoreFailed, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, moveToFront: moveToFrontAction, togglePin }
 }

@@ -118,6 +118,43 @@ describe('ClipboardList 行高统一(选中不展开)', () => {
   })
 })
 
+describe('ClipboardList 图片 / 文件条目的次行路径', () => {
+  it('图片条目次行:文本与 title 属性都是 imagePath,首行是尺寸 title', () => {
+    const view = render(
+      <ClipboardList
+        items={[makeItem({
+          contentKind: 'image',
+          title: '图片 800×600',
+          thumbPath: '/images/thumb/abc.png',
+          imagePath: '/images/orig/abc.png',
+        })]}
+        selectedIndex={-1}
+      />,
+    )
+    const pathSpan = screen.getByTitle('/images/orig/abc.png')
+    expect(pathSpan.textContent).toBe('/images/orig/abc.png')
+    expect(pathSpan.className).toContain('truncate')
+    expect(pathSpan.className).toContain('text-[10px]')
+    expect(screen.getByTitle('图片 800×600')).toBeInTheDocument()
+    view.unmount()
+  })
+
+  it('文件条目次行:文本与 title 属性都是 fileUrl,首行是文件名 title', () => {
+    const view = render(
+      <ClipboardList
+        items={[makeItem({ contentKind: 'file', title: '季度报表', fileUrl: '/files/report.pdf' })]}
+        selectedIndex={-1}
+      />,
+    )
+    const pathSpan = screen.getByTitle('/files/report.pdf')
+    expect(pathSpan.textContent).toBe('/files/report.pdf')
+    expect(pathSpan.className).toContain('truncate')
+    expect(pathSpan.className).toContain('text-[10px]')
+    expect(screen.getByTitle('季度报表')).toBeInTheDocument()
+    view.unmount()
+  })
+})
+
 describe('ClipboardList 图钉按钮(onTogglePin)', () => {
   // 传了 onTogglePin → 每行都渲染可点按钮;置顶/未置顶的 aria 状态各就各位
   it('传了 onTogglePin:已置顶行按钮 aria-label=取消置顶 + aria-pressed=true,未置顶行 aria-label=置顶 + aria-pressed=false', () => {
@@ -178,5 +215,35 @@ describe('ClipboardList 图钉按钮(onTogglePin)', () => {
     expect(screen.queryByRole('button')).toBeNull()
     // 静态图钉是带 aria-label 的 svg(lucide 图标),用属性选择器查
     expect(container.querySelector('[aria-label="已置顶"]')).not.toBeNull()
+  })
+
+  // 琥珀色走主题 CSS 变量 --badge-gold,深浅两个主题取值不同(浅色主题取更深的金色),style 里不出现硬编码色值
+  it('图钉按钮与已置顶图标的 style 用 var(--badge-gold)', () => {
+    const withToggle = render(
+      <ClipboardList
+        items={[makeItem({ id: 1, title: '已置顶条', pinned: true }), makeItem({ id: 2, title: '未置顶条' })]}
+        selectedIndex={-1}
+        onTogglePin={() => {}}
+      />,
+    )
+    const unpinBtn = screen.getByRole('button', { name: '取消置顶' })
+    expect(unpinBtn.getAttribute('style')).toContain('color: var(--badge-gold)')
+    expect(unpinBtn.getAttribute('style')).toContain('fill: var(--badge-gold)')
+    const pinBtn = screen.getByRole('button', { name: '置顶' })
+    // 未置顶行:color 走变量,fill 保持 none
+    expect(pinBtn.getAttribute('style')).toContain('color: var(--badge-gold)')
+    expect(pinBtn.getAttribute('style')).toContain('fill: none')
+    expect(pinBtn.getAttribute('style')).not.toContain('#e8c87a')
+    withToggle.unmount()
+
+    const staticView = render(
+      <ClipboardList items={[makeItem({ id: 1, title: '已置顶条', pinned: true })]} selectedIndex={-1} />,
+    )
+    const staticPin = staticView.container.querySelector('[aria-label="已置顶"]')
+    expect(staticPin).not.toBeNull()
+    expect(staticPin!.getAttribute('style')).toContain('color: var(--badge-gold)')
+    expect(staticPin!.getAttribute('style')).toContain('fill: var(--badge-gold)')
+    expect(staticPin!.getAttribute('style')).not.toContain('#e8c87a')
+    staticView.unmount()
   })
 })
