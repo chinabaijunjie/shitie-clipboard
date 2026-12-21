@@ -15,9 +15,11 @@
  * ItemPreviewPanel,键盘导航边界计算在 nextIndex 纯函数(可单测)。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { listen } from '@tauri-apps/api/event'
 import { Settings, Search, Type, FileText, Image as ImageIcon, Layers, Link2, FileCode } from 'lucide-react'
 
 import { call, InvokeError, InvokeErrorCode } from '@core/api'
+import { TAURI_EVENTS } from '@core/events'
 import { hideWindow } from '@core/window'
 import { APP_VERSION } from '@core/constants'
 import { cn } from '@lib/utils'
@@ -238,6 +240,37 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
     setSelectedId(items[0].id)
   }, [items, selectedId, selectedIndex])
 
+  // 面板每次呼出 → 选中复位(呼出后直接回车,回填的必须是最新一条,不是上次的选中)。
+  // 后端 show_main_window(快捷键 toggle / 托盘 show / 启动可见的唯一显示入口)在发起显示时
+  // emit window://shown,这里收到后把选中清成「无选中」,上面现成的回落 effect 随即把第 0 条
+  // (最新一条;有置顶则是置顶区最上面那条)选中;列表为空则保持无选中。
+  // macOS 上面板实际显示要晚 PANEL_SHOW_DELAY,事件在发起显示时即发出、先于真实可见到达;
+  // 复位只看事件,提前到达无碍。
+  useEffect(() => {
+    let disposed = false
+    let unlisten: (() => void) | null = null
+    listen<unknown>(TAURI_EVENTS.WINDOW_SHOWN, () => {
+      setSelectedId(null)
+    })
+      .then((off) => {
+        // 异步拿到注销函数时组件可能已卸载(StrictMode 双挂载也会先走一次清理):
+        // 已卸载则立即注销,防泄漏
+        if (disposed) {
+          off()
+          return
+        }
+        unlisten = off
+      })
+      .catch((error) => {
+        // 注册失败只记日志不上抛:复位监听坏了不该挡列表加载/回填(照 useWatcherStopped 的纪律)
+        console.error('[SpotlightPanel] 注册 window://shown 监听失败:', error)
+      })
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [])
+
   // 回填选中条目(WP-2:按 id 找条目,取不到早退)
   const handleCopyBack = useCallback(
     async (id: number) => {
@@ -435,6 +468,9 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
                 placeholder="搜索剪贴板历史…  (按 / 快速聚焦)"
+                spellCheck={false}
+                autoCorrect="off"
+                autoCapitalize="off" // 关掉系统的拼写检查/自动更正/自动大写建议浮层——浮层会抢走 ↓ 和回车
                 className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-text-tertiary focus:outline-none"
               />
               {searchQuery && (

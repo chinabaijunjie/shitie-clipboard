@@ -68,7 +68,8 @@ export const EVENTS = {
 
 // ============================================================
 // Tauri 事件名(后端 emit → 前端 listen,与 Rust 侧重名)
-// 与 clipboard/handler.rs CLIPBOARD_ADDED_EVENT 对齐
+// 与 Rust 侧 *_EVENT 常量对齐(clipboard/handler.rs、clipboard/mod.rs、
+// window_control.rs;index.test.ts 有镜像锁)
 // ============================================================
 export const TAURI_EVENTS = {
   /** 新增或去重更新一条剪贴板记录(watcher 捕获后 emit) */
@@ -79,4 +80,11 @@ export const TAURI_EVENTS = {
    * 事件名跨语言,改任一端必须同一轮同步另一端(index.test.ts 有镜像锁)。
    */
   WATCHER_STOPPED: 'clipboard://watcher-stopped',
+  /**
+   * 面板每次呼出(后端 show_main_window 发起显示时发出,payload 为空;
+   * 前端收到后把选中复位到第 0 条)。
+   * 镜像自 src-tauri/src/window_control.rs::WINDOW_SHOWN_EVENT——
+   * 事件名跨语言,改任一端必须同一轮同步另一端(index.test.ts 有镜像锁)。
+   */
+  WINDOW_SHOWN: 'window://shown',
 } as const

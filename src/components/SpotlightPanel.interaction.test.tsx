@@ -9,8 +9,10 @@
 import {
   callsOf,
   fakeBackend,
+  firePanelShown,
   getSearchInput,
   makeItem,
+  pinnedPlusTwo,
   renderLoadedPanel,
   resetFakeBackend,
   selectedRowIndex,
@@ -24,13 +26,16 @@ import userEvent from '@testing-library/user-event'
 
 import { SpotlightPanel } from '@components/SpotlightPanel'
 
-// listen mock:只捕获 clipboard://added 的回调(存进 fakeBackend.state.listenCallback,供用例手动触发后端 emit);
+// listen mock:捕获 clipboard://added 与 window://shown 的回调(分别存进
+// fakeBackend.state.listenCallback / shownCallback,供用例手动触发后端 emit);
 // 其它事件名的注册照常返回注销函数。
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async (_event: string, cb: (event: { payload: unknown }) => void) => {
     if (_event === 'clipboard://added') fakeBackend.state.listenCallback = cb
+    if (_event === 'window://shown') fakeBackend.state.shownCallback = cb
     return () => {
       fakeBackend.state.listenCallback = null
+      fakeBackend.state.shownCallback = null
     }
   }),
 }))
@@ -404,5 +409,57 @@ describe('SpotlightPanel 键盘交互(真实组件 + 假后端)', () => {
     expect(searchArgs['query']).toBe('丙')
     expect(searchArgs).not.toHaveProperty('kinds')
     expect(await screen.findByText('图片丙', { selector: 'li span' })).toBeInTheDocument()
+  })
+})
+
+describe('面板呼出复位选中(window://shown)与搜索框属性', () => {
+  // S1:呼出复位的核心行为——面板每次呼出都选中第 0 行(最新一条),不是沿用上次的选中。
+  // 加载后第 0 行已自动选中,↓ 移到第 2 行(第二条);触发「面板已显示」→ 选中复位到第 0 行。
+  it('呼出(window://shown)后选中复位到第 0 行(第一条),不沿用呼出前的选中', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await waitFor(() => expect(selectedRowIndex()).toBe(0))
+
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('第二条') // 选中已移离第 0 行
+
+    await firePanelShown()
+    expect(selectedRowIndex()).toBe(0)
+    expect(selectedRowTitle()).toBe('第一条')
+  })
+
+  // S2:有置顶条目时,「第一行」是置顶区最上面那条——呼出后选中的是置顶甲(第 0 行)。
+  it('有置顶条目时呼出:选中复位到置顶区第一条(置顶甲,第 0 行)', async () => {
+    const user = userEvent.setup()
+    fakeBackend.state.items = pinnedPlusTwo()
+    await renderLoadedPanel()
+    await waitFor(() => expect(selectedRowTitle()).toBe('置顶甲')) // 置顶区第 0 行自动选中
+
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('普通乙') // 选中已移离第 0 行
+
+    await firePanelShown()
+    expect(selectedRowIndex()).toBe(0)
+    expect(selectedRowTitle()).toBe('置顶甲')
+  })
+
+  // S3:列表为空时呼出 → 保持无选中行(回落 effect 对空列表不动,等有数据再选)。
+  it('列表为空时呼出:仍然没有选中行', async () => {
+    fakeBackend.state.items = []
+    const view = render(<SpotlightPanel onOpenSettings={() => {}} />)
+    await screen.findByText('还没有复制记录') // 加载完成且列表为空
+
+    await firePanelShown()
+    expect(selectedRowIndex()).toBe(-1)
+    view.unmount()
+  })
+
+  // S4:搜索框关闭系统的自动更正 / 自动大写 / 拼写检查——macOS 的建议浮层会吃掉 ↓ 和回车。
+  it('搜索框带 spellcheck=false / autocorrect=off / autocapitalize=off', async () => {
+    await renderLoadedPanel()
+    const input = getSearchInput()
+    expect(input.getAttribute('spellcheck')).toBe('false')
+    expect(input.getAttribute('autocorrect')).toBe('off')
+    expect(input.getAttribute('autocapitalize')).toBe('off')
   })
 })

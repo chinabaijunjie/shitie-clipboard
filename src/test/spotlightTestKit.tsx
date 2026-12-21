@@ -47,7 +47,9 @@ const fakeBackend = vi.hoisted(() => {
     nextDeleteError: unknown
     /** 捕获 listen 注册的 added 回调(用例可手动触发后端 emit);null = 未注册/已注销 */
     listenCallback: ((event: { payload: unknown }) => void) | null
-  } = { items: [], calls: [], nextDeleteError: null, listenCallback: null }
+    /** 捕获 listen 注册的 window://shown 回调(用例可手动触发「面板已显示」);null = 未注册/已注销 */
+    shownCallback: ((event: { payload: unknown }) => void) | null
+  } = { items: [], calls: [], nextDeleteError: null, listenCallback: null, shownCallback: null }
 
   /** list_items 的 kinds 口径:不带前缀的值比 contentKind,subtype: 前缀的值比 contentSubtype(各条件任一命中即算匹配)。
    *  ⚠️ 与后端 kind_where 有一处差异:后端的普通值还要求「条目无子类型」,这里没做——现有夹具的条目都没有子类型,用例不受影响。 */
@@ -221,4 +223,16 @@ export function resetFakeBackend(): void {
   fakeBackend.state.calls = []
   fakeBackend.state.nextDeleteError = null
   fakeBackend.state.listenCallback = null
+  fakeBackend.state.shownCallback = null
+}
+
+/**
+ * 用 act 触发「面板已显示」(模拟后端 show_main_window 发出的 window://shown 事件)。
+ * Rust 侧 payload 是 (),到 JS 是 null,监听方不消费 payload,这里传 null 即可。
+ * 组件尚未注册监听(shownCallback 为 null)时静默空转——用例靠断言选中行为发现异常。
+ */
+export async function firePanelShown(): Promise<void> {
+  await act(async () => {
+    fakeBackend.state.shownCallback?.({ payload: null })
+  })
 }

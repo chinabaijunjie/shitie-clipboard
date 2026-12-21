@@ -14,10 +14,15 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tauri::{AppHandle, Manager, Runtime, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WindowEvent};
 
 /// 主窗口 label(与 tauri.conf.json windows[0].label 对齐)。
 pub const MAIN_WINDOW: &str = "main";
+
+/// 面板已显示事件名(面板发起显示时发出,前端据此把选中复位到第 0 条)。
+/// 与前端 TAURI_EVENTS.WINDOW_SHOWN(src/core/events/index.ts)逐字符一致,
+/// 改任一端必须同一轮同步另一端(前端 index.test.ts 有镜像锁)。
+pub const WINDOW_SHOWN_EVENT: &str = "window://shown";
 
 /// 程序主动 hide 时置位,阻止 Focused(false) 连锁触发二次 hide。
 ///
@@ -90,10 +95,26 @@ pub fn hide_main_window<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// 通知前端「面板已显示」(面板发起显示时发出,前端据此把选中复位到第 0 条)。
+///
+/// 事实说明:macOS 上面板实际显示要晚 PANEL_SHOW_DELAY(macos_panel.rs),
+/// 事件在发起显示时就发出,不是等面板真的显示出来才发。
+///
+/// emit 失败只记 error 不向上抛:通知失败不能挡住显示流程
+/// (照 clipboard/mod.rs::notify_watcher_stopped 的写法)。
+fn notify_window_shown<R: Runtime>(app: &AppHandle<R>) {
+    if let Err(e) = app.emit(WINDOW_SHOWN_EVENT, ()) {
+        log::error!("[window] 发送面板已显示事件失败: {e}");
+    }
+}
+
 /// 显示主窗口。
 ///
 /// macOS 走 NSPanel 路径(`show_and_make_key`,内部 orderFrontRegardless,不激活 app),
 /// 其他平台走 Tauri 原生 show + set_focus。
+///
+/// 这是「让面板出现」的唯一总入口(快捷键 toggle / 托盘 show / 启动可见都走它),
+/// 末尾统一发 WINDOW_SHOWN_EVENT,前端据此把选中复位到第 0 条。
 ///
 /// ⚠️ macOS 绝不能用 `set_focus()`(底层 makeKeyAndOrderFront + activateIgnoringOtherApps:YES,
 /// 会激活 app → 切到 app 的 Space → 全屏应用被挤走)。调研见 fullscreen-research.md。
@@ -113,6 +134,8 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
             }
         }
     }
+    // 面板发起显示:发 window://shown,前端把选中复位到第 0 条
+    notify_window_shown(app);
     // 清 guard:窗口已显示,后续失焦是真实用户操作,应该正常响应
     SUPPRESS_BLUR_HIDE.store(false, Ordering::SeqCst);
 }
