@@ -186,7 +186,7 @@ fn run_watcher(
     let app_for_notify = app.clone();
 
     // 线程内开独立 DB 连接(WAL 模式与主连接并发安全)
-    let db = match crate::storage::init_db(db_path) {
+    let db = match crate::storage::init_db(db_path, images_dir) {
         Ok(c) => c,
         Err(e) => {
             log::error!("[clipboard] 线程内开 DB 连接失败: {}", e.message);

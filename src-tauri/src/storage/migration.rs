@@ -10,9 +10,12 @@
 //! - 3:内容子类型 — 加 content_subtype 列 + 存量回填(link/markdown 识别)
 //! - 4:置顶 — 加 pinned + pinned_at 列(置顶项排最前 + 豁免自动清理)
 //! - 5:拼音直搜 — 加 pinyin_full/pinyin_initials 列 + 按 title 回填存量行
+//! - 6:图片字节数 — 存量图片格式行的 size 由 0 回填为磁盘文件大小(不改表结构,只回填数据)
 //!
 //! 注:版本号跳过 1(0 → 2),与 m2-research 的 CURRENT_SCHEMA_VERSION=2 对齐,
 //! 为未来小幅变更留余地。
+
+use std::path::Path;
 
 use rusqlite::{params, Connection};
 
@@ -22,13 +25,15 @@ use crate::storage::fts;
 use crate::storage::search::bigram_cjk;
 
 /// 当前 schema 版本。每次 schema 变更 bump 这个值 + 在 migrate 里加分支。
-pub const CURRENT_SCHEMA_VERSION: i64 = 5;
+pub const CURRENT_SCHEMA_VERSION: i64 = 6;
 
 /// 跑增量迁移,把 DB 升级到 CURRENT_SCHEMA_VERSION。
 ///
 /// 幂等:已是最新的库直接跳过(查 user_version 判断)。
 /// 幂等性由「版本号 < CURRENT 才进入分支」+ 分支内 IF NOT EXISTS / ALTER 受版本号守护共同保证。
-pub fn migrate(conn: &Connection) -> Result<(), AppError> {
+///
+/// `images_dir` 只在升级到 v6 时用来读图片文件大小(只读 metadata,不写不删)。
+pub fn migrate(conn: &Connection, images_dir: &Path) -> Result<(), AppError> {
     let current = read_version(conn)?;
 
     if current < 2 {
@@ -45,6 +50,10 @@ pub fn migrate(conn: &Connection) -> Result<(), AppError> {
 
     if current < 5 {
         migrate_to_v5(conn)?;
+    }
+
+    if current < 6 {
+        migrate_to_v6(conn, images_dir)?;
     }
 
     // 兜底:若库的 user_version 已超过 CURRENT(不应发生),记 warn 但不阻断。
@@ -398,6 +407,80 @@ fn migrate_to_v5_inner(conn: &Connection) -> Result<(), AppError> {
     Ok(())
 }
 
+/// v6:图片字节数 — 存量图片格式行的 size 由 0 回填为磁盘文件大小。
+///
+/// 不改表结构,只回填数据:新入库的图片行已按文件大小记录 size(items.rs 的 format_row_size),
+/// 但升级前入库的图片行 size 都是 0(当时一律记 data 长度,而图片内容在文件里、data 为空),
+/// 「存储占用」不认这些字节,按容量上限的自动清理也不会因它们触发。
+fn migrate_to_v6(conn: &Connection, images_dir: &Path) -> Result<(), AppError> {
+    log::info!("[migration] 升级到 schema v6(存量图片字节数回填)");
+
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| AppError::internal(format!("开启 migration v6 事务失败: {e}")))?;
+
+    let result = migrate_to_v6_inner(&tx, images_dir);
+    match result {
+        Ok(()) => {
+            tx.commit()
+                .map_err(|e| AppError::internal(format!("migration v6 commit 失败: {e}")))?;
+            log::info!("[migration] schema v6 升级完成");
+            Ok(())
+        }
+        Err(e) => {
+            log::error!("[migration] schema v6 升级失败,已回滚: {}", e.message);
+            Err(e)
+        }
+    }
+}
+
+fn migrate_to_v6_inner(conn: &Connection, images_dir: &Path) -> Result<(), AppError> {
+    // 1. 先把待回填的行读全、语句 drop 掉,再做 UPDATE(别在语句存活时写)
+    let rows = zero_size_file_rows(conn)?;
+
+    // 2. 逐行读磁盘文件大小回填;读不到的行保持 0、不失败
+    //    (读盘错误不是数据库错误,不该挡住应用启动)
+    let mut backfilled = 0usize;
+    let mut missing = 0usize;
+    for (id, rel) in rows {
+        match std::fs::metadata(images_dir.join(&rel)) {
+            Ok(meta) => {
+                conn.execute(
+                    "UPDATE clipboard_formats SET size = ?1 WHERE id = ?2",
+                    params![meta.len() as i64, id],
+                )
+                .map_err(|e| AppError::internal(format!("回填图片字节数失败(id={id}): {e}")))?;
+                backfilled += 1;
+            }
+            Err(_) => missing += 1,
+        }
+    }
+    log::info!(
+        "[migration] schema v6:回填 {} 行图片字节数,{} 个文件读不到(保持 0)",
+        backfilled,
+        missing
+    );
+
+    // 3. 写版本号
+    write_version(conn, 6)?;
+
+    Ok(())
+}
+
+/// 查待回填的图片格式行:`file_path` 非空(有路径的行就是图片行)且 `size = 0`
+/// (size 列 NOT NULL DEFAULT 0,升级前的图片行一定是 0)。
+fn zero_size_file_rows(conn: &Connection) -> Result<Vec<(i64, String)>, AppError> {
+    let mut stmt = conn
+        .prepare("SELECT id, file_path FROM clipboard_formats WHERE file_path IS NOT NULL AND size = 0")
+        .map_err(|e| AppError::internal(format!("prepare v6 回填查询失败: {e}")))?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| AppError::internal(format!("query v6 回填失败: {e}")))?;
+    let collected: Vec<(i64, String)> = rows.filter_map(Result::ok).collect();
+    drop(stmt);
+    Ok(collected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,7 +490,7 @@ mod tests {
     fn migrate_fresh_db_sets_version() {
         // 新库(刚 init_db,版本 0)→ migrate 后版本应为 CURRENT
         let conn = init_db_in_memory().expect("init 失败");
-        migrate(&conn).expect("migrate 应成功");
+        migrate(&conn, Path::new("")).expect("migrate 应成功");
         let v = read_version(&conn).unwrap();
         assert_eq!(v, CURRENT_SCHEMA_VERSION);
     }
@@ -416,15 +499,15 @@ mod tests {
     fn migrate_is_idempotent() {
         // migrate 两次不应报错,版本号不变
         let conn = init_db_in_memory().expect("init 失败");
-        migrate(&conn).expect("第一次 migrate");
-        migrate(&conn).expect("第二次 migrate 应幂等");
+        migrate(&conn, Path::new("")).expect("第一次 migrate");
+        migrate(&conn, Path::new("")).expect("第二次 migrate 应幂等");
         assert_eq!(read_version(&conn).unwrap(), CURRENT_SCHEMA_VERSION);
     }
 
     #[test]
     fn migrate_adds_search_text_column() {
         let conn = init_db_in_memory().expect("init 失败");
-        migrate(&conn).expect("migrate 失败");
+        migrate(&conn, Path::new("")).expect("migrate 失败");
         // search_text 列存在:能查询(不报错)
         let _: Option<String> = conn
             .query_row("SELECT search_text FROM clipboard_items LIMIT 1", [], |r| r.get(0))
@@ -435,7 +518,7 @@ mod tests {
     #[test]
     fn migrate_creates_fts_table_and_triggers() {
         let conn = init_db_in_memory().expect("init 失败");
-        migrate(&conn).expect("migrate 失败");
+        migrate(&conn, Path::new("")).expect("migrate 失败");
         // FTS 虚拟表存在
         let count: i64 = conn
             .query_row(
@@ -459,7 +542,7 @@ mod tests {
     #[test]
     fn migrate_creates_file_path_index() {
         let conn = init_db_in_memory().expect("init 失败");
-        migrate(&conn).expect("migrate 失败");
+        migrate(&conn, Path::new("")).expect("migrate 失败");
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_formats_file_path'",
@@ -488,7 +571,7 @@ mod tests {
         )
         .unwrap();
 
-        migrate(&conn).expect("migrate 失败");
+        migrate(&conn, Path::new("")).expect("migrate 失败");
 
         // 回填后 search_text 应为 bigram 预处理结果
         let st: String = conn
@@ -522,7 +605,7 @@ mod tests {
         )
         .unwrap();
 
-        migrate(&conn).expect("migrate 失败");
+        migrate(&conn, Path::new("")).expect("migrate 失败");
 
         let (full, initials): (String, String) = conn
             .query_row(
@@ -635,3 +718,7 @@ mod tests {
         assert_eq!(pinned, 0);
     }
 }
+
+#[cfg(test)]
+#[path = "migration_v6_tests.rs"]
+mod v6_tests;

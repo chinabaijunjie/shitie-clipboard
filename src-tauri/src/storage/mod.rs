@@ -24,13 +24,14 @@ use crate::error::AppError;
 ///
 /// `db_path` 为应用数据目录下的 db 文件路径(由 lib.rs 传入 `app_data_dir()/clipboard.db`)。
 /// 测试时可传 `:memory:` 路径(但 rusqlite 用 `:memory:` 要走 `Connection::open_in_memory`)。
-pub fn init_db(db_path: &Path) -> Result<Connection, AppError> {
+/// `images_dir` 只在升级到 v6 的回填里读图片文件大小(只读 metadata,不写不删)。
+pub fn init_db(db_path: &Path, images_dir: &Path) -> Result<Connection, AppError> {
     let conn = Connection::open(db_path)
         .map_err(|e| AppError::internal(format!("打开 DB 失败 {}: {}", db_path.display(), e)))?;
 
     apply_pragmas(&conn)?;
     create_schema(&conn)?;
-    migration::migrate(&conn)?;
+    migration::migrate(&conn, images_dir)?;
     Ok(conn)
 }
 
@@ -41,7 +42,8 @@ pub fn init_db_in_memory() -> Result<Connection, AppError> {
         .map_err(|e| AppError::internal(format!("打开内存 DB 失败: {e}")))?;
     apply_pragmas(&conn)?;
     create_schema(&conn)?;
-    migration::migrate(&conn)?;
+    // 内存库新建即空,没有存量行要回填,这个目录不会被读到。
+    migration::migrate(&conn, Path::new(""))?;
     Ok(conn)
 }
 

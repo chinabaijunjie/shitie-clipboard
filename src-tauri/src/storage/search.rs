@@ -501,7 +501,7 @@ mod tests {
     fn search_bm25_ranking() {
         // 词频高的排前
         let conn = init_db_in_memory().expect("init 失败");
-        crate::storage::migration::migrate(&conn).expect("migrate 失败");
+        crate::storage::migration::migrate(&conn, Path::new("")).expect("migrate 失败");
         let st = bigram_cjk("rust rust rust");
         conn.execute(
             "INSERT INTO clipboard_items (first_copied_at, last_copied_at, title, search_text) VALUES (1,1,'rust x3', ?1)",

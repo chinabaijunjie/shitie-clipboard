@@ -273,7 +273,7 @@ pub fn run() {
                 .expect("创建 images_dir 失败");
 
             // 主 DB 连接(command 用)
-            let main_conn = storage::init_db(&db_path)
+            let main_conn = storage::init_db(&db_path, &images_dir)
                 .expect("主 DB 连接初始化失败");
 
             // 启动剪贴板监听(后台线程,独立 DB 连接)
