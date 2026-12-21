@@ -218,6 +218,42 @@ describe('search_items 传 kinds', () => {
 })
 
 // ============================================================
+// 搜索失败后清空搜索词(error 必须随之消失)
+// ============================================================
+
+describe('搜索失败后清空搜索词', () => {
+  it('搜索失败置了 error 之后清空搜索词 → error 回到 null、列表恢复成全量', async () => {
+    const fullList = [makeItem(1, '甲一'), makeItem(2, '甲二')]
+    mockState.callData['list_items'] = fullList
+    // 搜索请求抛错:失败后 error 置位
+    mockState.callData['search_items'] = () => {
+      throw new Error('索引坏了')
+    }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    await act(async () => {
+      await result.current.search('甲')
+    })
+    expect(result.current.error).toBe('索引坏了')
+    expect(result.current.searchQuery).toBe('甲')
+
+    // 清空搜索词:列表其实重拉成功了,error 必须跟着消失
+    await act(async () => {
+      await result.current.search('')
+    })
+
+    expect(result.current.error).toBeNull()
+    expect(result.current.searchQuery).toBeNull()
+    expect(result.current.items.map((it) => it.id)).toEqual([1, 2])
+    expect(result.current.loading).toBe(false)
+    // 清空重拉走的是 list_items(只多发初次加载 + 清空重拉两次,不再发 search_items)
+    expect(callsOf('search_items')).toHaveLength(1)
+    expect(callsOf('list_items')).toHaveLength(2)
+  })
+})
+
+// ============================================================
 // 非搜索模式:新增条目按类型筛选取舍(与后端同口径)
 // ============================================================
 

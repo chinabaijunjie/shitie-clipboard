@@ -17,6 +17,7 @@ import { call } from '@core/api'
 import { TAURI_EVENTS } from '@core/events'
 import { ClipboardItemSchema, ListPageSchema } from '@core/types'
 import type { ClipboardItem } from '@core/types'
+import { toErrorMessage } from '@lib/utils'
 
 import { subscribeTauriEvent } from './useTauriEvent'
 
@@ -93,6 +94,13 @@ export function matchesKindFilter(
       : item.contentKind === k && (item.contentSubtype ?? null) === null,
   )
 }
+
+/**
+ * search_items / list_items 的 kinds 实参:空筛选传 undefined(后端 None = 不过滤);
+ * 拷贝一份,不把 state 数组引用直接交给 invoke 层。纯函数。
+ */
+const kindsArg = (kinds: readonly string[]): string[] | undefined =>
+  kinds.length > 0 ? [...kinds] : undefined
 
 /**
  * 把指定 id 的条目移到其分区的最前(不可变更新)。纯函数,可单测。
@@ -184,11 +192,6 @@ export function useClipboardItems(): UseClipboardItemsResult {
     totalRef.current = total
   }, [total])
 
-  // search_items / list_items 的 kinds 实参:空筛选传 undefined(后端 None = 不过滤);
-  // 拷贝一份,不把 state 数组引用直接交给 invoke 层
-  const kindsArg = (kinds: readonly string[]): string[] | undefined =>
-    kinds.length > 0 ? [...kinds] : undefined
-
   // 重新加载列表第 0 页(用当前 searchQuery + kindFilter 的 ref 值)
   const reload = useCallback(async () => {
     setLoading(true)
@@ -203,7 +206,7 @@ export function useClipboardItems(): UseClipboardItemsResult {
       setItems(page.items)
       setTotal(page.total)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(toErrorMessage(e))
     } finally {
       setLoading(false)
     }
@@ -252,7 +255,7 @@ export function useClipboardItems(): UseClipboardItemsResult {
         }
       } catch (e) {
         if (!cancelled) {
-          setError(e instanceof Error ? e.message : String(e))
+          setError(toErrorMessage(e))
           setLoading(false)
         }
       }
@@ -313,41 +316,17 @@ export function useClipboardItems(): UseClipboardItemsResult {
   }, [reload])
 
   // useCallback 保证引用稳定(否则 debounce effect 会因依赖变化无限重建 → 闪烁)
-  const search = useCallback(async (query: string) => {
-    const trimmed = query.trim()
-    // 与 setKindFilter 同理,必须先同步 ref 再发请求——
-    // 否则 loadMore 在途响应的过期页防护(searchQueryRef 比对)在 ref 异步同步窗口内被穿透
-    searchQueryRef.current = trimmed === '' ? null : trimmed
-    if (trimmed === '') {
-      // 清空搜索:回退到全列表(带 kindFilter)
-      setSearchQuery(null)
-      setLoading(true)
-      try {
-        const raw = await call<unknown>('list_items', { limit: PAGE_SIZE, offset: 0, kinds: kindsArg(kindFilterRef.current) })
-        const page = ListPageSchema.parse(raw)
-        setItems(page.items)
-        setTotal(page.total)
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e))
-      } finally {
-        setLoading(false)
-      }
-      return
-    }
-    setSearchQuery(trimmed)
-    setLoading(true)
-    try {
-      const raw = await call<unknown>('search_items', { query: trimmed, limit: PAGE_SIZE, offset: 0, kinds: kindsArg(kindFilterRef.current) })
-      const page = ListPageSchema.parse(raw)
-      setItems(page.items)
-      setTotal(page.total)
-      setError(null)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setLoading(false)
-    }
-  }, [])
+  const search = useCallback(
+    async (query: string) => {
+      const trimmed = query.trim()
+      // 与 setKindFilter 同理,必须先同步 ref 再发请求——
+      // 否则 loadMore 在途响应的过期页防护(searchQueryRef 比对)在 ref 异步同步窗口内被穿透
+      searchQueryRef.current = trimmed === '' ? null : trimmed
+      setSearchQuery(trimmed === '' ? null : trimmed)
+      await reload()
+    },
+    [reload],
+  )
 
   // 面板呼出复位专用:立即退出搜索模式并重拉全量列表。
   // 必须先把 items 清空再等列表回来:列表空着时组件的「列表空 → 按键空转」守卫(回填/删除/导航)
