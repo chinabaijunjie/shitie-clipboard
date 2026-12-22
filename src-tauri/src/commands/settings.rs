@@ -37,7 +37,10 @@ pub fn cleanup_limits_changed(old: &Settings, new: &Settings) -> bool {
 
 /// 设置保存后的联动:上限变了就立刻按新设置清一次。
 ///
-/// 返回是否真的执行了清理(上限没变 → false,不动库)。
+/// 返回被删条目的 id 列表:上限没变 → `Ok(None)`(不动库);清理跑了 →
+/// `Ok(Some(ids))`(可能为空 = 跑了但没删任何条目)。调用方拿到 `Some` 后发
+/// `clipboard://removed`(事务提交成功之后才发;失败/回滚走 Err,不发),
+/// 前端据此把面板列表里的对应行剔掉。
 /// 清理失败**不回滚设置**(设置已持久化成功),报 `SETTINGS_CLEANUP_FAILED`——
 /// 文案要说清「设置已保存」,别让用户以为没存上。
 pub fn cleanup_after_settings_update(
@@ -45,11 +48,11 @@ pub fn cleanup_after_settings_update(
     old: &Settings,
     new: &Settings,
     images_dir: &Path,
-) -> Result<bool, AppError> {
+) -> Result<Option<Vec<i64>>, AppError> {
     if !cleanup_limits_changed(old, new) {
-        return Ok(false);
+        return Ok(None);
     }
-    cleanup::run_cleanup(
+    let outcome = cleanup::run_cleanup(
         conn,
         new.retention_days,
         new.max_storage_mb,
@@ -63,7 +66,7 @@ pub fn cleanup_after_settings_update(
             format!("设置已保存，但按新上限清理失败：{}", e.message),
         )
     })?;
-    Ok(true)
+    Ok(Some(outcome.removed_ids))
 }
 
 /// 读取设置的完整快照(命令路径专用)。
@@ -270,14 +273,17 @@ pub fn update_settings(
     *current = new_settings.clone();
     drop(current); // 显式释放锁(虽然 drop guard 也行,这里清晰)
 
-    // 联动:上限变了就立刻按新设置清一次(放锁之后做,别挡住监听线程读设置)
+    // 联动:上限变了就立刻按新设置清一次(放锁之后做,别挡住监听线程读设置);
+    // 有真删掉的条目 → 发 clipboard://removed(空列表时事件层不发),前端把对应行剔掉
     let conn = state.db()?;
-    cleanup_after_settings_update(
+    if let Some(removed_ids) = cleanup_after_settings_update(
         &conn,
         &old_settings,
         &new_settings,
         state.images_dir(),
-    )?;
+    )? {
+        crate::clipboard::events::emit_clipboard_removed(&app, &removed_ids);
+    }
 
     log::info!(
         "[settings] 更新设置: shortcut={} launch_visible={} max_items={} retention_days={} max_storage_mb={} hide_on_blur={}",
@@ -447,15 +453,25 @@ mod tests {
             .collect()
     }
 
+    /// 按 title 查条目 id(夹具里 title 唯一;断言被删 id 用,须在删除前读)。
+    fn id_of_title(conn: &Connection, title: &str) -> i64 {
+        conn.query_row(
+            "SELECT id FROM clipboard_items WHERE title = ?1",
+            params![title],
+            |r| r.get(0),
+        )
+        .expect("按 title 查 id 应成功")
+    }
+
     #[test]
     fn cleanup_after_update_noop_when_limits_unchanged() {
         let conn = db_with_three_2mb_items();
         let old = make_settings("Cmd+Shift+V"); // 容量 0 = 不限
         let new = make_settings("Cmd+Shift+V");
 
-        let ran =
+        let removed =
             cleanup_after_settings_update(&conn, &old, &new, Path::new("")).expect("上限没变应 Ok");
-        assert!(!ran, "上限没变 → 返回 false,不清理");
+        assert_eq!(removed, None, "上限没变 → 返回 None(没跑清理,不动库)");
         assert_eq!(remaining_titles(&conn), vec!["A", "B", "C"], "三条都还在");
     }
 
@@ -468,9 +484,12 @@ mod tests {
             ..make_settings("Cmd+Shift+V")
         };
 
-        let ran = cleanup_after_settings_update(&conn, &old, &new, Path::new(""))
+        // 删前把 id 记下来(删除后查不到)
+        let id_a = id_of_title(&conn, "A");
+
+        let removed = cleanup_after_settings_update(&conn, &old, &new, Path::new(""))
             .expect("按新上限清理应成功");
-        assert!(ran, "上限变了 → 返回 true");
+        assert_eq!(removed, Some(vec![id_a]), "上限变了 → Some(被删的 id):真删掉的只有最旧的 A");
         // 三条共 6_000_000 字节,5 MB = 5_242_880,超 757_120 → 删最旧一条(放出 2_000_000)即够,停手
         assert_eq!(
             remaining_titles(&conn),
@@ -492,10 +511,18 @@ mod tests {
             ..make_settings("Cmd+Shift+V")
         };
 
-        let ran = cleanup_after_settings_update(&conn, &old, &new, Path::new(""))
+        let id_a = id_of_title(&conn, "A");
+        let id_b = id_of_title(&conn, "B");
+        let id_c = id_of_title(&conn, "C");
+
+        let removed = cleanup_after_settings_update(&conn, &old, &new, Path::new(""))
             .expect("按新上限清理应成功");
-        assert!(ran, "上限变了 → 返回 true");
         // 1 MB = 1_048_576,超 4_951_424 → 每条 2MB,删两条只放出 4_000_000 仍不够 → 三条全删
+        assert_eq!(
+            removed,
+            Some(vec![id_a, id_b, id_c]),
+            "Some(三条 id,按删除顺序从最旧开始)"
+        );
         assert_eq!(
             remaining_titles(&conn),
             Vec::<String>::new(),
@@ -515,9 +542,12 @@ mod tests {
             ..make_settings("Cmd+Shift+V")
         };
 
-        let ran = cleanup_after_settings_update(&conn, &old, &new, Path::new(""))
+        let id_a = id_of_title(&conn, "A");
+        let id_b = id_of_title(&conn, "B");
+
+        let removed = cleanup_after_settings_update(&conn, &old, &new, Path::new(""))
             .expect("按新上限清理应成功");
-        assert!(ran, "上限变了 → 返回 true");
+        assert_eq!(removed, Some(vec![id_a, id_b]), "Some(被删的 id):置顶的 C 不在其中");
         assert_eq!(remaining_titles(&conn), vec!["C"], "只剩置顶那一条");
     }
 

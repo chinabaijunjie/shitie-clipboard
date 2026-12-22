@@ -19,26 +19,29 @@ use std::path::Path;
 use crate::error::AppError;
 use crate::storage::{collect_rows_or_log, items};
 
-/// 清理结果:实际删除的条目数 + 读不出而跳过的行数(完成日志与测试断言用)。
+/// 清理结果:实际删除的条目数 + 读不出而跳过的行数 + 真删掉的条目 id
+/// (完成日志、测试断言与前端 `clipboard://removed` 事件 payload 用)。
 #[derive(Debug, PartialEq, Eq)]
 pub struct CleanupOutcome {
     /// 选中并删除的条目数
     pub deleted: usize,
     /// 查询行中读不出而跳过的行数
     pub skipped: usize,
+    /// 真删掉的条目 id,按删除顺序(调用方据此发 `clipboard://removed`,前端剔除对应行)
+    pub removed_ids: Vec<i64>,
 }
 
 /// 按保留天数清理:删除超过 N 天未使用的条目。
 ///
 /// `days <= 0` 时不清理(0 = 不限)。
-/// 返回 [`CleanupOutcome`](删除条数 + 读不出跳过的行数)。
+/// 返回 [`CleanupOutcome`](删除条数 + 读不出跳过的行数 + 真删掉的 id)。
 pub fn cleanup_by_retention(
     conn: &Connection,
     days: i64,
     images_dir: &Path,
 ) -> Result<CleanupOutcome, AppError> {
     if days <= 0 {
-        return Ok(CleanupOutcome { deleted: 0, skipped: 0 });
+        return Ok(CleanupOutcome { deleted: 0, skipped: 0, removed_ids: Vec::new() });
     }
 
     let now = items::now_epoch_ms();
@@ -55,8 +58,10 @@ pub fn cleanup_by_retention(
     );
 
     let count = expired_ids.len();
+    let mut removed_ids = Vec::new();
     for id in expired_ids {
         items::delete(conn, id, images_dir)?;
+        removed_ids.push(id);
     }
 
     if count > 0 {
@@ -68,7 +73,7 @@ pub fn cleanup_by_retention(
         );
     }
 
-    Ok(CleanupOutcome { deleted: count, skipped })
+    Ok(CleanupOutcome { deleted: count, skipped, removed_ids })
 }
 
 /// 查各未置顶条目的(id, 占用字节数)(SUM(size) GROUP BY item_id),最旧在前。
@@ -93,7 +98,7 @@ fn items_with_sizes(conn: &Connection) -> Result<(Vec<(i64, i64)>, usize), AppEr
 /// 按容量上限清理:总容量超限时从最旧开始删,直到达标。
 ///
 /// `max_mb <= 0` 时不清理(0 = 不限)。
-/// 返回 [`CleanupOutcome`](删除条数 + 读不出跳过的行数)。
+/// 返回 [`CleanupOutcome`](删除条数 + 读不出跳过的行数 + 真删掉的 id)。
 ///
 /// 性能优化:累计已删除字节数,避免每删一条都全表 SUM。
 pub fn cleanup_by_capacity(
@@ -102,14 +107,14 @@ pub fn cleanup_by_capacity(
     images_dir: &Path,
 ) -> Result<CleanupOutcome, AppError> {
     if max_mb <= 0 {
-        return Ok(CleanupOutcome { deleted: 0, skipped: 0 });
+        return Ok(CleanupOutcome { deleted: 0, skipped: 0, removed_ids: Vec::new() });
     }
 
     let max_bytes = max_mb * 1024 * 1024;
     let total = total_storage_bytes(conn)?;
 
     if total <= max_bytes {
-        return Ok(CleanupOutcome { deleted: 0, skipped: 0 }); // 未超限
+        return Ok(CleanupOutcome { deleted: 0, skipped: 0, removed_ids: Vec::new() }); // 未超限
     }
 
     let (items_with_size, skipped) = items_with_sizes(conn)?;
@@ -117,12 +122,14 @@ pub fn cleanup_by_capacity(
     let excess = total - max_bytes;
     let mut freed: i64 = 0;
     let mut deleted = 0;
+    let mut removed_ids = Vec::new();
 
     for (id, size) in items_with_size {
         if freed >= excess {
             break;
         }
         items::delete(conn, id, images_dir)?;
+        removed_ids.push(id);
         freed += size;
         deleted += 1;
     }
@@ -138,20 +145,20 @@ pub fn cleanup_by_capacity(
         );
     }
 
-    Ok(CleanupOutcome { deleted, skipped })
+    Ok(CleanupOutcome { deleted, skipped, removed_ids })
 }
 
 /// 按条数上限清理:条数超限时从最旧开始删,直到达标。
 ///
 /// `max_items <= 0` 时不清理(0 = 不限)。
-/// 返回 [`CleanupOutcome`](删除条数 + 读不出跳过的行数)。
+/// 返回 [`CleanupOutcome`](删除条数 + 读不出跳过的行数 + 真删掉的 id)。
 pub fn cleanup_by_count(
     conn: &Connection,
     max_items: i64,
     images_dir: &Path,
 ) -> Result<CleanupOutcome, AppError> {
     if max_items <= 0 {
-        return Ok(CleanupOutcome { deleted: 0, skipped: 0 });
+        return Ok(CleanupOutcome { deleted: 0, skipped: 0, removed_ids: Vec::new() });
     }
 
     let total_count: i64 = conn
@@ -163,7 +170,7 @@ pub fn cleanup_by_count(
         .map_err(|e| AppError::internal(format!("查条目总数失败: {e}")))?;
 
     if total_count <= max_items {
-        return Ok(CleanupOutcome { deleted: 0, skipped: 0 });
+        return Ok(CleanupOutcome { deleted: 0, skipped: 0, removed_ids: Vec::new() });
     }
 
     let excess = (total_count - max_items) as usize;
@@ -178,8 +185,10 @@ pub fn cleanup_by_count(
         "[cleanup] 条数上限清理:查超限条目",
     );
 
+    let mut removed_ids = Vec::new();
     for id in &oldest_ids {
         items::delete(conn, *id, images_dir)?;
+        removed_ids.push(*id);
     }
 
     if !oldest_ids.is_empty() {
@@ -192,7 +201,7 @@ pub fn cleanup_by_count(
         );
     }
 
-    Ok(CleanupOutcome { deleted: oldest_ids.len(), skipped })
+    Ok(CleanupOutcome { deleted: oldest_ids.len(), skipped, removed_ids })
 }
 
 /// 查总存储字节数(SUM(size) from clipboard_formats)。
@@ -205,18 +214,20 @@ pub fn total_storage_bytes(conn: &Connection) -> Result<i64, AppError> {
 
 /// 执行完整清理(保留天数 + 容量上限 + 条数上限)。
 ///
-/// 便捷函数,在 watcher handler 里调用。
+/// 便捷函数,在 watcher handler 与设置保存命令里调用。
 /// ⚠️ 包事务(unchecked_transaction),中途失败回滚。
+/// 返回三策略合计的 [`CleanupOutcome`](`deleted` / `skipped` 为三策略之和,
+/// `removed_ids` 为三策略按执行顺序拼接);三策略全没启用时返回全 0 / 空列表,不动库。
 pub fn run_cleanup(
     conn: &Connection,
     retention_days: i64,
     max_storage_mb: i64,
     max_items: i64,
     images_dir: &Path,
-) -> Result<(), AppError> {
+) -> Result<CleanupOutcome, AppError> {
     // 三策略任一启用才执行
     if retention_days <= 0 && max_storage_mb <= 0 && max_items <= 0 {
-        return Ok(());
+        return Ok(CleanupOutcome { deleted: 0, skipped: 0, removed_ids: Vec::new() });
     }
 
     // 包事务:中途失败回滚(避免半清理状态与前端不一致)
@@ -224,14 +235,20 @@ pub fn run_cleanup(
         .unchecked_transaction()
         .map_err(|e| AppError::internal(format!("开启清理事务失败: {e}")))?;
 
-    cleanup_by_retention(&tx, retention_days, images_dir)?;
-    cleanup_by_capacity(&tx, max_storage_mb, images_dir)?;
-    cleanup_by_count(&tx, max_items, images_dir)?;
+    let by_retention = cleanup_by_retention(&tx, retention_days, images_dir)?;
+    let by_capacity = cleanup_by_capacity(&tx, max_storage_mb, images_dir)?;
+    let by_count = cleanup_by_count(&tx, max_items, images_dir)?;
 
     tx.commit()
         .map_err(|e| AppError::internal(format!("提交清理事务失败: {e}")))?;
 
-    Ok(())
+    let deleted = by_retention.deleted + by_capacity.deleted + by_count.deleted;
+    let skipped = by_retention.skipped + by_capacity.skipped + by_count.skipped;
+    let mut removed_ids = by_retention.removed_ids;
+    removed_ids.extend(by_capacity.removed_ids);
+    removed_ids.extend(by_count.removed_ids);
+
+    Ok(CleanupOutcome { deleted, skipped, removed_ids })
 }
 
 #[cfg(test)]
@@ -239,8 +256,8 @@ mod tests {
     use super::*;
     use crate::storage::init_db_in_memory;
 
-    fn make_item(conn: &Connection, text: &str, age_ms: i64, size: i64) {
-        // 插入一条 item + 一个 format 行
+    /// 插入一条 item + 一个 format 行,返回新条目的 id(断言 removed_ids 用)。
+    fn make_item(conn: &Connection, text: &str, age_ms: i64, size: i64) -> i64 {
         let now = items::now_epoch_ms();
         let last_copied = now - age_ms;
         conn.execute(
@@ -256,6 +273,7 @@ mod tests {
             params![item_id, text.as_bytes(), size],
         )
         .unwrap();
+        item_id
     }
 
     /// 测试用图片目录(每次调用一个新目录,离开作用域自动删)。
@@ -276,6 +294,7 @@ mod tests {
 
         let outcome = cleanup_by_retention(&conn, 0, &dir).unwrap();
         assert_eq!(outcome.deleted, 0);
+        assert!(outcome.removed_ids.is_empty(), "没删任何条目,removed_ids 应为空");
         assert_eq!(count_items(&conn), 1);
     }
 
@@ -284,12 +303,14 @@ mod tests {
         let conn = init_db_in_memory().unwrap();
         let dir = test_images_dir();
         // 3 天前的(保留 2 天 → 应删)
-        make_item(&conn, "旧", 3 * 86_400_000, 100);
+        let old_id = make_item(&conn, "旧", 3 * 86_400_000, 100);
         // 1 天前的(保留 2 天 → 保留)
-        make_item(&conn, "新", 1 * 86_400_000, 100);
+        let new_id = make_item(&conn, "新", 1 * 86_400_000, 100);
 
         let outcome = cleanup_by_retention(&conn, 2, &dir).unwrap();
         assert_eq!(outcome.deleted, 1, "应删 1 条超期");
+        assert_eq!(outcome.removed_ids, vec![old_id], "removed_ids 应就是真删掉的那条(旧的)");
+        assert_ne!(outcome.removed_ids, vec![new_id], "未过期的不该出现在 removed_ids");
         assert_eq!(count_items(&conn), 1, "应剩 1 条");
     }
 
@@ -302,6 +323,7 @@ mod tests {
 
         let outcome = cleanup_by_retention(&conn, 7, &dir).unwrap();
         assert_eq!(outcome.deleted, 0);
+        assert!(outcome.removed_ids.is_empty(), "没删任何条目,removed_ids 应为空");
         assert_eq!(count_items(&conn), 2);
     }
 
@@ -313,6 +335,7 @@ mod tests {
 
         let outcome = cleanup_by_capacity(&conn, 0, &dir).unwrap();
         assert_eq!(outcome.deleted, 0);
+        assert!(outcome.removed_ids.is_empty(), "没删任何条目,removed_ids 应为空");
     }
 
     #[test]
@@ -320,8 +343,8 @@ mod tests {
         let conn = init_db_in_memory().unwrap();
         let dir = test_images_dir();
         // 总共 3 条,每条 1MB,上限 2MB → 应删 1 条最旧的
-        make_item(&conn, "最旧", 3 * 86_400_000, 1024 * 1024); // 1MB
-        make_item(&conn, "中等", 2 * 86_400_000, 1024 * 1024); // 1MB
+        let oldest_id = make_item(&conn, "最旧", 3 * 86_400_000, 1024 * 1024); // 1MB
+        let middle_id = make_item(&conn, "中等", 2 * 86_400_000, 1024 * 1024); // 1MB
         make_item(&conn, "最新", 1 * 86_400_000, 1024 * 1024); // 1MB
 
         let total = total_storage_bytes(&conn).unwrap();
@@ -329,6 +352,8 @@ mod tests {
 
         let outcome = cleanup_by_capacity(&conn, 2, &dir).unwrap();
         assert_eq!(outcome.deleted, 1, "应删 1 条使总量降到 2MB");
+        assert_eq!(outcome.removed_ids, vec![oldest_id], "removed_ids 应就是真删掉的那条(最旧的)");
+        assert_ne!(outcome.removed_ids, vec![middle_id], "删到达标即停,中等的不该被删");
         assert_eq!(count_items(&conn), 2);
 
         let remaining = total_storage_bytes(&conn).unwrap();
@@ -343,6 +368,7 @@ mod tests {
 
         let outcome = cleanup_by_capacity(&conn, 50, &dir).unwrap();
         assert_eq!(outcome.deleted, 0);
+        assert!(outcome.removed_ids.is_empty(), "未超限不删,removed_ids 应为空");
     }
 
     #[test]
@@ -350,14 +376,15 @@ mod tests {
         let conn = init_db_in_memory().unwrap();
         let dir = test_images_dir();
         // 5 条,上限 3 → 删 2 条最旧的
-        make_item(&conn, "A", 5 * 86_400_000, 100);
-        make_item(&conn, "B", 4 * 86_400_000, 100);
+        let id_a = make_item(&conn, "A", 5 * 86_400_000, 100);
+        let id_b = make_item(&conn, "B", 4 * 86_400_000, 100);
         make_item(&conn, "C", 3 * 86_400_000, 100);
         make_item(&conn, "D", 2 * 86_400_000, 100);
         make_item(&conn, "E", 1 * 86_400_000, 100);
 
         let outcome = cleanup_by_count(&conn, 3, &dir).unwrap();
         assert_eq!(outcome.deleted, 2, "应删 2 条超限");
+        assert_eq!(outcome.removed_ids, vec![id_a, id_b], "removed_ids 应就是真删掉的两条最旧(A、B),按删除顺序");
         assert_eq!(count_items(&conn), 3, "应剩 3 条");
 
         // 最旧的 A、B 被删,C/D/E 保留
@@ -379,6 +406,7 @@ mod tests {
 
         let outcome = cleanup_by_count(&conn, 0, &dir).unwrap();
         assert_eq!(outcome.deleted, 0);
+        assert!(outcome.removed_ids.is_empty(), "没删任何条目,removed_ids 应为空");
     }
 
     #[test]
@@ -390,6 +418,7 @@ mod tests {
 
         let outcome = cleanup_by_count(&conn, 10, &dir).unwrap();
         assert_eq!(outcome.deleted, 0);
+        assert!(outcome.removed_ids.is_empty(), "未超限不删,removed_ids 应为空");
     }
 
     #[test]
@@ -403,12 +432,14 @@ mod tests {
         let conn = init_db_in_memory().unwrap();
         let dir = test_images_dir();
         // 10 天前的 + 1 天前的,各 1MB
-        make_item(&conn, "旧", 10 * 86_400_000, 1024 * 1024);
+        let old_id = make_item(&conn, "旧", 10 * 86_400_000, 1024 * 1024);
         make_item(&conn, "新", 1 * 86_400_000, 1024 * 1024);
 
         // 保留 7 天 → 删旧的那条
-        run_cleanup(&conn, 7, 0, 0, &dir).unwrap();
+        let outcome = run_cleanup(&conn, 7, 0, 0, &dir).unwrap();
         assert_eq!(count_items(&conn), 1, "应只剩 1 条(7天保留删了旧的)");
+        assert_eq!(outcome.deleted, 1);
+        assert_eq!(outcome.removed_ids, vec![old_id], "汇总的 removed_ids 应就是真删掉的那条");
     }
 
     #[test]
@@ -417,7 +448,10 @@ mod tests {
         let dir = test_images_dir();
         make_item(&conn, "A", 0, 100);
 
-        run_cleanup(&conn, 0, 0, 0, &dir).unwrap();
+        let outcome = run_cleanup(&conn, 0, 0, 0, &dir).unwrap();
+        assert_eq!(outcome.deleted, 0, "三策略全禁用应返回全 0");
+        assert_eq!(outcome.skipped, 0, "三策略全禁用应返回全 0");
+        assert!(outcome.removed_ids.is_empty(), "三策略全禁用 removed_ids 应为空(不动库)");
         assert_eq!(count_items(&conn), 1);
     }
 
@@ -425,13 +459,36 @@ mod tests {
     fn run_cleanup_count_strategy() {
         let conn = init_db_in_memory().unwrap();
         let dir = test_images_dir();
-        make_item(&conn, "A", 5 * 86_400_000, 100);
-        make_item(&conn, "B", 3 * 86_400_000, 100);
+        let id_a = make_item(&conn, "A", 5 * 86_400_000, 100);
+        let id_b = make_item(&conn, "B", 3 * 86_400_000, 100);
         make_item(&conn, "C", 1 * 86_400_000, 100);
 
         // 上限 1 条 → 删 2 条最旧
-        run_cleanup(&conn, 0, 0, 1, &dir).unwrap();
+        let outcome = run_cleanup(&conn, 0, 0, 1, &dir).unwrap();
         assert_eq!(count_items(&conn), 1);
+        assert_eq!(outcome.removed_ids, vec![id_a, id_b], "汇总的 removed_ids 应就是真删掉的两条最旧");
+    }
+
+    #[test]
+    fn run_cleanup_aggregates_ids_across_strategies() {
+        // 两策略同时命中:保留天数删超期的那条,条数上限再删最旧一条 →
+        // removed_ids 按策略执行顺序拼接(retention 在前,count 在后)
+        let conn = init_db_in_memory().unwrap();
+        let dir = test_images_dir();
+        let expired_id = make_item(&conn, "超期", 10 * 86_400_000, 100);
+        let oldest_id = make_item(&conn, "最旧", 5 * 86_400_000, 100);
+        make_item(&conn, "中间", 3 * 86_400_000, 100);
+        make_item(&conn, "最新", 1 * 86_400_000, 100);
+
+        // 保留 7 天删掉「超期」;剩 3 条,条数上限 2 → 再删「最旧」
+        let outcome = run_cleanup(&conn, 7, 0, 2, &dir).unwrap();
+        assert_eq!(count_items(&conn), 2);
+        assert_eq!(outcome.deleted, 2, "两策略各删 1 条");
+        assert_eq!(
+            outcome.removed_ids,
+            vec![expired_id, oldest_id],
+            "removed_ids 应按策略执行顺序拼接(retention 在前,count 在后)"
+        );
     }
 
     // ===== 置顶豁免清理测试 =====

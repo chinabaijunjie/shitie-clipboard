@@ -64,10 +64,10 @@ fn ensure_not_pinned(conn: &Connection, id: i64) -> Result<(), AppError> {
 
 /// 清空所有历史(DB 行 + 图片文件)。
 ///
-/// 先逐条引用计数删除图片,再 `DELETE FROM clipboard_items`(CASCADE 清 formats)。
+/// 先读全部条目 id,再逐条引用计数删除图片,再 `DELETE FROM clipboard_items`(CASCADE 清 formats)。
 /// 包 unchecked_transaction,中途失败回滚。
-/// 返回删除的条目数。
-pub fn delete_all(conn: &Connection, images_dir: &Path) -> Result<usize, AppError> {
+/// 返回被删条目的 id 列表(调用方据此发 `clipboard://removed`,前端剔除对应行)。
+pub fn delete_all(conn: &Connection, images_dir: &Path) -> Result<Vec<i64>, AppError> {
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| AppError::internal(format!("开启清空事务失败: {e}")))?;
@@ -90,10 +90,14 @@ pub fn delete_all(conn: &Connection, images_dir: &Path) -> Result<usize, AppErro
         crate::clipboard::image_store::delete_if_last_reference(&tx, fp, images_dir)?;
     }
 
-    // 统计条数(删之前)
-    let count: i64 = tx
-        .query_row("SELECT COUNT(*) FROM clipboard_items", [], |r| r.get(0))
-        .map_err(|e| AppError::internal(format!("统计条数失败: {e}")))?;
+    // 读全部条目 id(删之前;调用方据此通知前端)
+    let ids: Vec<i64> = tx
+        .prepare("SELECT id FROM clipboard_items")
+        .map_err(|e| AppError::internal(format!("prepare 查全部条目 id 失败: {e}")))?
+        .query_map([], |r| r.get::<_, i64>(0))
+        .map_err(|e| AppError::internal(format!("查全部条目 id 失败: {e}")))?
+        .collect::<Result<Vec<i64>, _>>()
+        .map_err(|e| AppError::internal(format!("读全部条目 id 失败: {e}")))?;
 
     // 清空 DB(CASCADE 自动清 formats)
     tx.execute("DELETE FROM clipboard_items", [])
@@ -104,7 +108,7 @@ pub fn delete_all(conn: &Connection, images_dir: &Path) -> Result<usize, AppErro
 
     log::info!(
         "[storage] 清空历史:删除了 {} 条记录, {} 个图片文件,{} 行图片路径读不出跳过",
-        count, image_paths.len(), skipped
+        ids.len(), image_paths.len(), skipped
     );
-    Ok(count as usize)
+    Ok(ids)
 }

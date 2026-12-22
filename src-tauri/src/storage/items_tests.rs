@@ -659,6 +659,19 @@ fn storage_by_kind_splits_subtypes() {
     assert_eq!(bk.rich, 0, "无纯 rich(有 link 的被拆走了)");
 }
 
+/// 库里全部条目 id 升序(SELECT 无 ORDER BY,顺序不保证,断言前排序)。
+fn all_ids_sorted(conn: &Connection) -> Vec<i64> {
+    let mut ids: Vec<i64> = conn
+        .prepare("SELECT id FROM clipboard_items")
+        .unwrap()
+        .query_map([], |r| r.get::<_, i64>(0))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 #[test]
 fn delete_all_clears_everything() {
     let conn = db();
@@ -681,8 +694,15 @@ fn delete_all_clears_everything() {
     )
     .unwrap();
 
+    // 删前把库里的 id 记下来,与返回值比对(能钉住返回的就是真删掉的那些 id)
+    let ids_before = all_ids_sorted(&conn);
+    assert_eq!(ids_before.len(), 3, "前提:库里应有 3 条");
+
     let deleted = delete_all(&conn, &dir).unwrap();
-    assert_eq!(deleted, 3);
+    assert_eq!(deleted.len(), 3, "应返回 3 个 id");
+    let mut returned_sorted = deleted.clone();
+    returned_sorted.sort_unstable();
+    assert_eq!(returned_sorted, ids_before, "返回的 id 应与库里的 id 一致(集合相等)");
 
     // DB 应完全清空
     let item_count: i64 = conn
@@ -700,7 +720,7 @@ fn delete_all_on_empty_db() {
     let conn = db();
     let dir = test_images_dir();
     let deleted = delete_all(&conn, &dir).unwrap();
-    assert_eq!(deleted, 0, "空 DB 清空应返回 0");
+    assert!(deleted.is_empty(), "空 DB 清空应返回空列表");
 }
 
 #[test]
@@ -717,8 +737,14 @@ fn delete_all_also_removes_pinned_items() {
     assert!(toggle_pin(&conn, pinned_id).unwrap(), "置顶应返回 true");
     assert_eq!(count_pinned(&conn).unwrap(), 1, "前提:应有 1 条置顶");
 
+    let ids_before = all_ids_sorted(&conn);
+
     let deleted = delete_all(&conn, &dir).unwrap();
-    assert_eq!(deleted, 2, "置顶条目不豁免,2 条应全部计入删除数");
+    assert_eq!(deleted.len(), 2, "置顶条目不豁免,2 条应全部计入删除数");
+    let mut returned_sorted = deleted.clone();
+    returned_sorted.sort_unstable();
+    assert_eq!(returned_sorted, ids_before, "返回的 id 应含置顶那条在内的全部 id");
+    assert!(deleted.contains(&pinned_id), "置顶条目的 id 也在返回列表里(不豁免)");
     assert_eq!(count_pinned(&conn).unwrap(), 0, "清空后置顶数应为 0");
     assert!(
         list(&conn, 10, 0, &dir, None).unwrap().is_empty(),

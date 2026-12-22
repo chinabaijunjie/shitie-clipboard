@@ -173,7 +173,7 @@ fn delete_all_with_unreadable_path_row_still_clears() {
     let png = test_png_bytes();
     let meta = crate::clipboard::image_store::save_image(&png, &images_dir).unwrap();
     let orig_path = images_dir.join(meta.rel_path.as_str());
-    insert_or_update_multi(
+    let good_item = insert_or_update_multi(
         &conn,
         &[FormatInput {
             uti: crate::clipboard::uti::UTI_PNG,
@@ -201,7 +201,9 @@ fn delete_all_with_unreadable_path_row_still_clears() {
     .unwrap();
 
     let deleted = delete_all(&conn, &images_dir).unwrap();
-    assert_eq!(deleted, 2, "两条条目都计入删除数");
+    assert_eq!(deleted.len(), 2, "两条条目都计入删除数");
+    assert!(deleted.contains(&good_item.id), "好图那条的 id 应在返回列表里");
+    assert!(deleted.contains(&bad_item), "坏路径那条的 id 也应在返回列表里");
     assert!(!orig_path.exists(), "好路径的原图应照常清盘");
     let left: i64 = conn
         .query_row("SELECT COUNT(*) FROM clipboard_items", [], |r| r.get(0))

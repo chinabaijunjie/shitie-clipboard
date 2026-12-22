@@ -588,11 +588,18 @@ pub fn get_storage_stats(state: State<'_, crate::AppState>) -> Result<StorageSta
 }
 
 /// 清空所有历史(DB + 图片文件)。
+///
+/// 删完(事务提交成功后)发 `clipboard://removed`,前端把面板列表里的对应行剔掉
+/// (ids 为空时事件层不发;`app` 由 Tauri 注入,前端 invoke 不用传)。
 #[tauri::command]
-pub fn clear_history(state: State<'_, crate::AppState>) -> Result<(), AppError> {
+pub fn clear_history(
+    app: tauri::AppHandle,
+    state: State<'_, crate::AppState>,
+) -> Result<(), AppError> {
     let conn = state.db()?;
-    let count = items::delete_all(&conn, state.images_dir())?;
-    log::info!("[commands] 用户手动清空历史,删除 {} 条", count);
+    let removed_ids = items::delete_all(&conn, state.images_dir())?;
+    log::info!("[commands] 用户手动清空历史,删除 {} 条", removed_ids.len());
+    crate::clipboard::events::emit_clipboard_removed(&app, &removed_ids);
     Ok(())
 }
 

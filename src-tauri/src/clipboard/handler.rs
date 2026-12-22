@@ -359,14 +359,24 @@ impl ClipboardHandler for ClipboardChangeHandler {
                     if crate::commands::settings::should_run_cleanup(retention_days, max_storage_mb)
                         || max_items > 0
                     {
-                        if let Err(e) = crate::storage::cleanup::run_cleanup(
+                        match crate::storage::cleanup::run_cleanup(
                             &self.db,
                             retention_days,
                             max_storage_mb,
                             max_items,
                             &self.images_dir,
                         ) {
-                            log::warn!("[clipboard] 自动清理失败: {} {}", e.code, e.message);
+                            // 清理事务提交成功后才发:把真删掉的 id 推给前端,面板把对应行剔掉
+                            // (ids 为空时事件层不发;失败/回滚走 Err 分支,不发)
+                            Ok(outcome) => {
+                                crate::clipboard::events::emit_clipboard_removed(
+                                    &self.app,
+                                    &outcome.removed_ids,
+                                );
+                            }
+                            Err(e) => {
+                                log::warn!("[clipboard] 自动清理失败: {} {}", e.code, e.message);
+                            }
                         }
                     }
                 } else {

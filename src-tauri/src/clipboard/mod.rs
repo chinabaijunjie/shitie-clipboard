@@ -17,6 +17,7 @@
 
 pub mod capture;
 pub mod classify;
+pub mod events;
 pub mod filter;
 pub mod handler;
 pub mod image_store;
@@ -44,9 +45,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// ⚠️ 跨语言契约(两端镜像):与前端 `src/core/events/index.ts` 的
 /// `TAURI_EVENTS.WATCHER_STOPPED` 必须同名。事件名跨语言,改任一端必须同一轮
 /// 同步另一端——`src/core/events/index.test.ts` 有镜像锁守护:锁只读
-/// clipboard/handler.rs 与 clipboard/mod.rs 两个文件里行首的 `pub const *_EVENT`,
-/// 与 `Object.values(TAURI_EVENTS)` 比集合相等。别的目录加事件常量时,
-/// 要把对应文件加进锁里,否则新事件不受镜像守护。
+/// clipboard/handler.rs、clipboard/events.rs、clipboard/mod.rs 与 window_control.rs
+/// 里行首的 `pub const *_EVENT`,与 `Object.values(TAURI_EVENTS)` 比集合相等。
+/// 别的目录加事件常量时,要把对应文件加进锁里,否则新事件不受镜像守护。
 pub const WATCHER_STOPPED_EVENT: &str = "clipboard://watcher-stopped";
 
 /// 监听线程退出原因分类(纯函数,可单测)。
