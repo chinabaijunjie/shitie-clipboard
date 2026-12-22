@@ -42,10 +42,8 @@ pub use pin::{count_pinned, toggle_pin};
 pub use stats::{count_by_kind, storage_by_kind_from_map};
 pub(crate) use query::{fill_file_url, fill_image_fields, kind_where, row_to_item};
 
-// delete_with_stats / format_row_size 是内部函数,子模块里放宽为 pub(super),
-// 供外挂测试(items_delete_tests.rs / items_size_tests.rs)经 `use super::*` 使用,只在测试构建下引入
-#[cfg(test)]
-use delete::delete_with_stats;
+// format_row_size 是内部函数,子模块里放宽为 pub(super),
+// 供外挂测试(items_size_tests.rs)经 `use super::*` 使用,只在测试构建下引入
 #[cfg(test)]
 use write::format_row_size;
 

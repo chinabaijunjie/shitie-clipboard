@@ -107,6 +107,50 @@ fn test_images_dir() -> crate::test_support::TestDir {
     }
 
     #[test]
+    fn delete_item_with_conn_returns_skipped_unreadable_image_path_count() {
+        // 命令层拿到存储层的跳过数:含「读不出图片路径行」的条目删后返回 1,正常条目返回 0
+        use image::{ImageBuffer, Rgba};
+        let conn = init_db_in_memory().unwrap();
+        let images_dir = test_images_dir();
+        let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_fn(2, 2, |_, _| Rgba([255, 0, 0, 255]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let meta = crate::clipboard::image_store::save_image(&png, &images_dir).unwrap();
+
+        // 手插 image 条目 + 两行格式:一行好路径(真文件)、一行非法 UTF-8 路径
+        // (造法同 items_delete_tests::delete_counts_unreadable_image_path_row_and_still_deletes)
+        let item_id: i64 = conn
+            .query_row(
+                "INSERT INTO clipboard_items (first_copied_at, last_copied_at, title, content_kind) \
+                 VALUES (1, 1, '坏路径图', 'image') RETURNING id",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO clipboard_formats (item_id, uti, file_path, size) VALUES (?1, ?2, ?3, 0)",
+            rusqlite::params![item_id, uti::UTI_PNG, meta.rel_path.as_str()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO clipboard_formats (item_id, uti, file_path, size) VALUES (?1, ?2, CAST(X'FF' AS TEXT), 0)",
+            rusqlite::params![item_id, uti::UTI_PNG],
+        )
+        .unwrap();
+
+        let skipped = delete_item_with_conn(&conn, item_id, &images_dir).unwrap();
+        assert_eq!(skipped, 1, "含读不出图片路径行的条目,命令层应拿到跳过数 1");
+
+        // 正常条目:0 行读不出,返回 0
+        let normal = items::insert_or_update(&conn, "正常条目", &images_dir).unwrap();
+        let skipped = delete_item_with_conn(&conn, normal.id, &images_dir).unwrap();
+        assert_eq!(skipped, 0, "正常条目应返回 0 行跳过");
+    }
+
+    #[test]
     fn copy_back_nonexistent_returns_not_found() {
         // 条目不存在在准备阶段(prepare_copy_back,还没碰剪贴板)就报错
         let conn = init_db_in_memory().unwrap();

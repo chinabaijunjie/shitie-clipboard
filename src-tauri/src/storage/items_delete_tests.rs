@@ -150,7 +150,7 @@ fn delete_counts_unreadable_image_path_row_and_still_deletes() {
         1
     );
 
-    let skipped = delete_with_stats(&conn, item_id, &images_dir).unwrap();
+    let skipped = delete(&conn, item_id, &images_dir).unwrap();
     assert_eq!(skipped, 1, "读不出的图片路径行应计数跳过");
 
     // 行照删:条目与 formats 全清(CASCADE);好行指向的原图照常引用计数删除

@@ -12,12 +12,9 @@ use crate::storage::collect_rows_or_log;
 ///
 /// 图片场景:删 DB 行前,对该 item 的图片格式做引用计数删除
 /// (引用数 == 1 时删磁盘原图 + 缩略图)。`images_dir` 为图片根目录。
-pub fn delete(conn: &Connection, id: i64, images_dir: &Path) -> Result<(), AppError> {
-    delete_with_stats(conn, id, images_dir).map(|_| ())
-}
-
-/// [`delete`] 带跳过计数版:图片路径行读不出时跳过,返回跳过的行数(测试断言用)。
-pub(super) fn delete_with_stats(conn: &Connection, id: i64, images_dir: &Path) -> Result<usize, AppError> {
+///
+/// 返回读不出而跳过的图片路径行数,正常为 0。
+pub fn delete(conn: &Connection, id: i64, images_dir: &Path) -> Result<usize, AppError> {
     // 第一道:置顶条目不允许删除。必须在删磁盘图片/删 DB 行之前拦下,
     // 否则置顶图片条目被拦时原图已经没了。
     ensure_not_pinned(conn, id)?;

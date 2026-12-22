@@ -74,11 +74,13 @@ pub fn list_page_with_conn(
 }
 
 /// 删除单条(含图片引用计数删除)。
+///
+/// 返回读不出而跳过的图片路径行数。
 pub fn delete_item_with_conn(
     conn: &Connection,
     id: i64,
     images_dir: &std::path::Path,
-) -> Result<(), AppError> {
+) -> Result<usize, AppError> {
     items::delete(conn, id, images_dir)
 }
 
@@ -484,7 +486,9 @@ pub fn delete_item(
     id: i64,
 ) -> Result<(), AppError> {
     let conn = state.db()?;
-    delete_item_with_conn(&conn, id, state.images_dir())
+    let skipped = delete_item_with_conn(&conn, id, state.images_dir())?;
+    log::info!("[commands] 删除条目 {id},{} 行图片路径读不出跳过", skipped);
+    Ok(())
 }
 
 /// 切换置顶状态(置顶/取消置顶)。返回切换后的新状态(true=已置顶)。
