@@ -10,6 +10,7 @@
 //!    只切一边会导致全部查不到。
 
 use rusqlite::Connection;
+use std::collections::HashSet;
 use std::path::Path;
 
 use crate::error::AppError;
@@ -132,23 +133,15 @@ pub fn search(
         return Ok(Vec::new());
     }
 
+    let glued_words = glued_query_words(trimmed);
     let mut results = if is_ascii_alnum_query(trimmed) {
         // 拼音直搜:全量合并后内存分页(FTS BM25 在前 + 三路 LIKE 去重追加)
-        search_by_pinyin_all(conn, trimmed, kinds)?
-            .into_iter()
-            .skip(offset as usize)
-            .take(limit as usize)
-            .collect::<Vec<_>>()
+        page_in_memory(search_by_pinyin_all(conn, trimmed, kinds)?, limit, offset)
     } else if is_single_char_query(trimmed) {
         search_by_like(conn, trimmed, limit, offset, kinds)?
-    } else if !glued_query_words(trimmed).is_empty() {
+    } else if !glued_words.is_empty() {
         // 混排词片段整词 FTS 匹配不到:全量合并后内存分页(整词 BM25 在前 + 原文兜底去重追加)
-        let words = glued_query_words(trimmed);
-        search_by_fts_with_text_fallback(conn, trimmed, &words, kinds)?
-            .into_iter()
-            .skip(offset as usize)
-            .take(limit as usize)
-            .collect::<Vec<_>>()
+        page_in_memory(search_by_fts_with_text_fallback(conn, trimmed, &glued_words, kinds)?, limit, offset)
     } else {
         search_by_fts(conn, trimmed, limit, offset, kinds)?
     };
@@ -168,6 +161,7 @@ pub fn count(conn: &Connection, query: &str, kinds: Option<&[String]>) -> Result
     if trimmed.is_empty() {
         return Ok(0);
     }
+    let glued_words = glued_query_words(trimmed);
     if is_ascii_alnum_query(trimmed) {
         // 与 search 同源:全量合并后取长度(total = FTS + LIKE 去重并集)
         let total = search_by_pinyin_all(conn, trimmed, kinds)?.len() as i64;
@@ -181,10 +175,9 @@ pub fn count(conn: &Connection, query: &str, kinds: Option<&[String]>) -> Result
         );
         conn.query_row(&sql, rusqlite::params_from_iter(param_values.iter()), |r| r.get(0))
             .map_err(|e| AppError::internal(format!("like count 查询失败: {e}")))
-    } else if !glued_query_words(trimmed).is_empty() {
+    } else if !glued_words.is_empty() {
         // 与 search 同源:整词 FTS + 原文兜底合并后取长度(total = 去重并集条数)
-        let words = glued_query_words(trimmed);
-        let total = search_by_fts_with_text_fallback(conn, trimmed, &words, kinds)?.len() as i64;
+        let total = search_by_fts_with_text_fallback(conn, trimmed, &glued_words, kinds)?.len() as i64;
         Ok(total)
     } else {
         let fts_query = to_fts_query(trimmed).ok_or_else(|| {
@@ -200,6 +193,18 @@ pub fn count(conn: &Connection, query: &str, kinds: Option<&[String]>) -> Result
         conn.query_row(&sql, rusqlite::params_from_iter(param_values.iter()), |r| r.get(0))
             .map_err(|e| AppError::internal(format!("fts count 查询失败: {e}")))
     }
+}
+
+/// 内存分页:负数 limit / offset 钳成 0 再切片。
+///
+/// 走内存切片的合并分支(拼音直搜、混排词兜底)统一用它,负数入参与 0 同义。
+/// SQL 分支里 SQLite 对负 OFFSET 同样按 0 处理,这一点一致;负 LIMIT 在那边
+/// 是不限、这里钳成空页,两边口径不同。
+fn page_in_memory(all: Vec<ClipboardItem>, limit: i64, offset: i64) -> Vec<ClipboardItem> {
+    all.into_iter()
+        .skip(offset.max(0) as usize)
+        .take(limit.max(0) as usize)
+        .collect()
 }
 
 /// 合并「查询参数 + 类型筛选参数」为位置绑定参数表,并返回类型过滤子句。
@@ -229,10 +234,11 @@ pub fn is_ascii_alnum_query(query: &str) -> bool {
 /// 查询里的「混排词」:按空白切词后,同一个词里既有汉字、又有非汉字的字母数字
 /// (如「第15条」「第3」「100个」)。
 ///
-/// `bigram_cjk` 只切连续汉字段、单个汉字两边不加空格,这类词在分词列里是整词一个
-/// token,整词 FTS 匹配不到其中的片段;含混排词的查询要按原文 LIKE 兜底
-/// (见 [`search_by_fts_with_text_fallback`])。纯汉字、纯字母数字、字母数字带标点的
-/// 词都不算混排,返回顺序与查询中的词序一致。
+/// 分词列对这种片段不可靠:汉字一侧是多个连续汉字时被 bigram 空格切开
+/// (「示例第15讲」→" 示例 例第 15讲");汉字一侧是单个汉字时片段是连着的(「第15条」),
+/// 但整词匹配只认完整的词,片段照样命中不了。统一按原文 LIKE
+/// (见 [`search_by_fts_with_text_fallback`]),不依赖分词列怎么切。
+/// 纯汉字、纯字母数字、字母数字带标点的词都不算混排,返回顺序与查询中的词序一致。
 pub fn glued_query_words(query: &str) -> Vec<&str> {
     query
         .split_whitespace()
@@ -263,7 +269,7 @@ fn search_by_pinyin_all(
 
     // 1. FTS 命中(全量,BM25 排序;同一筛选口径)
     let mut merged = search_by_fts(conn, query, i64::MAX, 0, kinds)?;
-    let mut seen: std::collections::HashSet<i64> = merged.iter().map(|i| i.id).collect();
+    let mut seen: HashSet<i64> = merged.iter().map(|i| i.id).collect();
 
     // 2. 三路 LIKE 命中(去重后追加;同一筛选口径)
     let (kind_clause, param_values) = kind_clause_and_params(
@@ -288,7 +294,7 @@ fn search_by_pinyin_all(
     let rows = stmt
         .query_map(rusqlite::params_from_iter(param_values.iter()), row_to_item)
         .map_err(|e| AppError::internal(format!("pinyin search 查询失败: {e}")))?;
-    append_dedup_by_id(&mut merged, &mut seen, rows)?;
+    append_dedup_by_id(&mut merged, &mut seen, "pinyin", rows)?;
     Ok(merged)
 }
 
@@ -296,11 +302,14 @@ fn search_by_pinyin_all(
 ///
 /// - 整词 FTS 段保持 BM25 排序(与 [`search_by_pinyin_all`] 同构)
 /// - 兜底段查原文(`clipboard_formats` 里 `public.utf8-plain-text` 的 `data_blob`),
-///   不查分词列 `search_text`:汉字紧挨字母数字的片段在分词列里被切开
-///   (正文「示例第15讲」的 search_text 是" 示例 例第 15讲 ",`LIKE '%第15%'` 查不到),
-///   按原文才查得到
-/// - 每个混排词一条 SQL,按 id 去重后追加,置顶优先、最近复制靠前
-/// - LIKE 的 `%` / `_` 不转义(与现有三处 LIKE 同口径)
+///   只认纯文本那一行;不查分词列 `search_text`,因为分词列对这种片段不可靠:
+///   汉字一侧是多个连续汉字时被 bigram 空格切开(「示例第15讲」→" 示例 例第 15讲"),
+///   汉字一侧是单个汉字时片段是连着的(「第15条」),但整词匹配只认完整的词,
+///   片段照样命中不了。统一按原文 LIKE,不依赖分词列怎么切
+/// - 每个混排词一条查询,按 id 去重后追加,置顶优先、最近复制靠前
+/// - LIKE 与其他 LIKE 查询同口径(`%` / `_` 不转义)
+/// - 成本:整词 FTS 全量之外,每个混排词再做一次不带索引的全文扫描,
+///   是搜索里最重的一条路;几千条时仍是毫秒级,条数再多时考虑给原文单独建索引或下推 SQL
 ///
 /// `kinds`:类型过滤,与 [`search`] 同一个口径(两段合并都套);None 或空 = 不过滤。
 fn search_by_fts_with_text_fallback(
@@ -311,34 +320,32 @@ fn search_by_fts_with_text_fallback(
 ) -> Result<Vec<ClipboardItem>, AppError> {
     // 1. 整词 FTS 命中(全量,BM25 排序;同一筛选口径)
     let mut merged = search_by_fts(conn, query, i64::MAX, 0, kinds)?;
-    let mut seen: std::collections::HashSet<i64> = merged.iter().map(|i| i.id).collect();
+    let mut seen: HashSet<i64> = merged.iter().map(|i| i.id).collect();
 
     // 2. 每个混排词按原文 LIKE 兜底(去重后追加;同一筛选口径)
+    // SQL 文本与 uti 参数不随词变化,提到循环外;循环内只拼 %词%
+    // 基础参数表是 [uti, ...kinds 筛选值],词插在第 1 位,保持 uti、%词%、kinds 的绑定顺序
+    let (kind_clause, mut base_params) =
+        kind_clause_and_params(&[rusqlite::types::Value::from(UTI_PLAIN_TEXT.to_string())], kinds, "i.");
+    let sql = format!(
+        "SELECT i.id, i.first_copied_at, i.last_copied_at, i.copy_count, i.title, i.content_kind, i.content_subtype, i.pinned, i.pinned_at \
+         FROM clipboard_items i \
+         WHERE EXISTS (SELECT 1 FROM clipboard_formats f \
+                       WHERE f.item_id = i.id AND f.uti = ? AND CAST(f.data_blob AS TEXT) LIKE ?) \
+           AND ({kind_clause}) \
+         ORDER BY i.pinned DESC, i.pinned_at DESC, i.last_copied_at DESC, i.id DESC"
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| AppError::internal(format!("prepare 原文兜底搜索失败: {e}")))?;
+
     for word in words {
-        let pattern = format!("%{word}%");
-        let (kind_clause, param_values) = kind_clause_and_params(
-            &[
-                rusqlite::types::Value::from(UTI_PLAIN_TEXT.to_string()),
-                rusqlite::types::Value::from(pattern),
-            ],
-            kinds,
-            "i.",
-        );
-        let sql = format!(
-            "SELECT i.id, i.first_copied_at, i.last_copied_at, i.copy_count, i.title, i.content_kind, i.content_subtype, i.pinned, i.pinned_at \
-             FROM clipboard_items i \
-             WHERE EXISTS (SELECT 1 FROM clipboard_formats f \
-                           WHERE f.item_id = i.id AND f.uti = ? AND CAST(f.data_blob AS TEXT) LIKE ?) \
-               AND ({kind_clause}) \
-             ORDER BY i.pinned DESC, i.pinned_at DESC, i.last_copied_at DESC, i.id DESC"
-        );
-        let mut stmt = conn
-            .prepare(&sql)
-            .map_err(|e| AppError::internal(format!("prepare 原文兜底搜索失败: {e}")))?;
+        base_params.insert(1, rusqlite::types::Value::from(format!("%{word}%")));
         let rows = stmt
-            .query_map(rusqlite::params_from_iter(param_values.iter()), row_to_item)
-            .map_err(|e| AppError::internal(format!("原文兜底搜索查询失败: {e}")))?;
-        append_dedup_by_id(&mut merged, &mut seen, rows)?;
+            .query_map(rusqlite::params_from_iter(base_params.iter()), row_to_item)
+            .map_err(|e| AppError::internal(format!("原文兜底搜索查询失败(词 {word:?}): {e}")))?;
+        append_dedup_by_id(&mut merged, &mut seen, "原文兜底", rows)?;
+        base_params.remove(1);
     }
     Ok(merged)
 }
@@ -349,11 +356,12 @@ fn search_by_fts_with_text_fallback(
 /// 同一条目在一次搜索里至多返回一次。
 fn append_dedup_by_id(
     merged: &mut Vec<ClipboardItem>,
-    seen: &mut std::collections::HashSet<i64>,
+    seen: &mut HashSet<i64>,
+    stage: &str,
     rows: impl Iterator<Item = rusqlite::Result<ClipboardItem>>,
 ) -> Result<(), AppError> {
     for row in rows {
-        let item = row.map_err(|e| AppError::internal(format!("读搜索命中行失败: {e}")))?;
+        let item = row.map_err(|e| AppError::internal(format!("读 {stage} 命中行失败: {e}")))?;
         if seen.insert(item.id) {
             merged.push(item);
         }

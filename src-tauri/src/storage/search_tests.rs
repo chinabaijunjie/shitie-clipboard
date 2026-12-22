@@ -1,4 +1,4 @@
-//! 搜索模块测试 — 文件级挂载于 search.rs 末尾(模块本体超出单文件 800 行上限,测试外挂)。
+//! 搜索模块测试 — 代码与测试放在同一个文件会超过单文件 800 行上限,测试外挂(挂载点在 search.rs 末尾)。
 //!
 //! 覆盖:bigram 切分与 FTS 查询构造、search 路由(拼音直搜合并 / 单字 LIKE / 混排词原文兜底 / 整词 FTS)、类型筛选与分页一致性。
 
@@ -383,14 +383,21 @@
         (conn, id15, id1, id2)
     }
 
+    /// 在既有连接上追加「甲 / 乙 / 丙」三条:A 只被原文兜底命中、B 只被整词 FTS 命中、
+    /// C 两边都命中。返回 (A id, B id, C id)。
+    fn insert_merge_fixture(conn: &Connection) -> (i64, i64, i64) {
+        let dir = test_images_dir();
+        let a = items::insert_or_update(conn, "[走查] 第1条 甲", &dir).unwrap().id;
+        let b = items::insert_or_update(conn, "[走查] 示例文字 乙", &dir).unwrap().id;
+        let c = items::insert_or_update(conn, "[走查] 第1条 示例 丙", &dir).unwrap().id;
+        (a, b, c)
+    }
+
     /// 构造合并去重数据:A 只被原文兜底命中、B 只被整词 FTS 命中、C 两边都命中。
     /// 返回 (db, A id, B id, C id)。
     fn setup_glued_merge_data() -> (Connection, i64, i64, i64) {
         let conn = init_db_in_memory().expect("init 失败");
-        let dir = test_images_dir();
-        let a = items::insert_or_update(&conn, "[走查] 第1条 甲", &dir).unwrap().id;
-        let b = items::insert_or_update(&conn, "[走查] 示例文字 乙", &dir).unwrap().id;
-        let c = items::insert_or_update(&conn, "[走查] 第1条 示例 丙", &dir).unwrap().id;
+        let (a, b, c) = insert_merge_fixture(&conn);
         (conn, a, b, c)
     }
 
@@ -420,6 +427,8 @@
         let conn = init_db_in_memory().expect("init 失败");
         let dir = test_images_dir();
         let id = items::insert_or_update(&conn, "示例第15讲到这里", &dir).unwrap().id;
+        // 「讲」是单个汉字,bigram 原样保留、两侧不加空格,切出来末尾没有空格
+        assert_eq!(bigram_cjk("示例第15讲"), " 示例 例第 15讲");
         // 分词列是「 示例 例第 15 讲到 到这 这里 」:「第15」在分词列查不到,按原文才查得到
         for q in ["第15", "示例第15"] {
             let r = search(&conn, q, 50, 0, &test_images_dir(), None).unwrap();
@@ -432,7 +441,7 @@
     #[test]
     fn search_complete_glued_token_still_found() {
         let (conn, id15, _, _) = setup_glued_data();
-        // 完整一段「第15条」原本就搜得到(整词 FTS),补兜底合并后不能丢、不能重复
+        // 完整一段「第15条」在整词段与原文兜底段都命中,合并去重后仍恰好 1 条
         let r = search(&conn, "第15条", 50, 0, &test_images_dir(), None).unwrap();
         assert_eq!(r.len(), 1, "搜「第15条」应恰好命中 1 条,实际: {}", r.len());
         assert_eq!(r[0].id, id15);
@@ -487,11 +496,13 @@
         let r = search(&conn, "第1", 50, 0, &test_images_dir(), text_only).unwrap();
         assert_eq!(r.len(), 1, "text 筛选应只命中普通文字那条");
         assert_eq!(r[0].id, plain);
+        assert_eq!(count(&conn, "第1", text_only).unwrap(), 1, "text 筛选的 total 应一致");
 
         // 兜底段套筛选:链接那条只被兜底命中,筛选后应只剩它
         let r = search(&conn, "第1", 50, 0, &test_images_dir(), link_only).unwrap();
         assert_eq!(r.len(), 1, "subtype:link 筛选应只命中链接那条");
         assert_eq!(r[0].id, link);
+        assert_eq!(count(&conn, "第1", link_only).unwrap(), 1, "subtype:link 筛选的 total 应一致");
 
         // 整词 FTS 段也套筛选
         let r = search(&conn, "示例 第1", 50, 0, &test_images_dir(), link_only).unwrap();
@@ -502,11 +513,8 @@
     #[test]
     fn search_pure_cjk_query_not_affected() {
         let (conn, id15, id1, id2) = setup_glued_data();
-        let dir = test_images_dir();
-        let a = items::insert_or_update(&conn, "[走查] 第1条 甲", &dir).unwrap().id;
-        let b = items::insert_or_update(&conn, "[走查] 示例文字 乙", &dir).unwrap().id;
-        let c = items::insert_or_update(&conn, "[走查] 第1条 示例 丙", &dir).unwrap().id;
-        // 「示例」纯汉字:走整词 FTS,不经混排兜底,行为与以前一致
+        let (a, b, c) = insert_merge_fixture(&conn);
+        // 「示例」纯汉字、不含混排词:走整词 FTS,不经原文兜底分支
         let r = search(&conn, "示例", 50, 0, &test_images_dir(), None).unwrap();
         assert_eq!(r.len(), 5, "纯汉字查询应命中含「示例」的 5 条,实际: {}", r.len());
         let got: Vec<i64> = r.iter().map(|i| i.id).collect();
@@ -524,7 +532,7 @@
     #[test]
     fn search_glued_query_ignores_null_or_invalid_text_blob() {
         let conn = init_db_in_memory().expect("init 失败");
-        // 现行入库路径产不出这两种形态,手工直插构造:
+        // 现行入库路径产不出这几种形态,手工直插构造:
         // 一条纯文本 blob 为 NULL、一条 blob 为坏字节,标题都含「第1」
         conn.execute(
             "INSERT INTO clipboard_items (first_copied_at, last_copied_at, title) \
@@ -552,11 +560,161 @@
             params![bad_id, items::UTI_PLAIN_TEXT],
         )
         .unwrap();
+        // 对照①:一条正文正常的「第1」条目——搜索应恰好只命中它
+        let dir = test_images_dir();
+        let good_id = items::insert_or_update(&conn, "第1条 好", &dir).unwrap().id;
 
         // NULL / 坏字节 blob 都不算命中原文,也不应让搜索报错
         let r = search(&conn, "第1", 50, 0, &test_images_dir(), None)
             .expect("blob 为 NULL 或坏字节的条目不应让搜索报错");
         let got: Vec<i64> = r.iter().map(|i| i.id).collect();
-        assert!(!got.contains(&null_id), "NULL blob 条目不应命中");
-        assert!(!got.contains(&bad_id), "坏字节 blob 条目不应命中");
+        assert_eq!(got, vec![good_id], "应恰好命中正文正常的那一条");
+
+        // 对照②:search_text 正常(整词段能命中)但纯文本 blob 是坏字节的条目——
+        // 整词段命中它一次,坏字节 blob 不参与兜底,也不报错
+        conn.execute(
+            "INSERT INTO clipboard_items (first_copied_at, last_copied_at, title, search_text) \
+             VALUES (3, 3, '坏字节 但分词列正常', ?1)",
+            params![&bigram_cjk("示例")],
+        )
+        .unwrap();
+        let fts_bad_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO clipboard_formats (item_id, uti, data_blob, size) \
+             VALUES (?1, ?2, X'FF', 1)",
+            params![fts_bad_id, items::UTI_PLAIN_TEXT],
+        )
+        .unwrap();
+
+        let r = search(&conn, "示例 第1", 50, 0, &test_images_dir(), None)
+            .expect("search_text 正常但 blob 坏字节的条目不应让搜索报错");
+        let got: Vec<i64> = r.iter().map(|i| i.id).collect();
+        assert_eq!(
+            got.iter().filter(|&&id| id == fts_bad_id).count(),
+            1,
+            "整词段命中的坏 blob 条目应出现且只出现一次,实际: {:?}",
+            got
+        );
+        assert!(got.contains(&good_id), "正文正常的条目应继续命中");
+    }
+
+    #[test]
+    fn search_negative_limit_offset_clamped() {
+        // 混排分支:负 offset 与 0 等价,负 limit 返回空页
+        let (conn, _, _, _) = setup_glued_merge_data();
+        let base: Vec<i64> = search(&conn, "示例 第1", 50, 0, &test_images_dir(), None)
+            .unwrap()
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        let neg_offset: Vec<i64> = search(&conn, "示例 第1", 50, -1, &test_images_dir(), None)
+            .unwrap()
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(neg_offset, base, "负 offset 应与 0 等价");
+        let neg_limit = search(&conn, "示例 第1", -1, 0, &test_images_dir(), None).unwrap();
+        assert!(neg_limit.is_empty(), "负 limit 应返回空页,实际: {} 条", neg_limit.len());
+
+        // 拼音直搜分支同样钳制:负 offset 与 0 等价
+        let conn = setup_pinyin_data();
+        let base: Vec<i64> = search(&conn, "keyi", 50, 0, &test_images_dir(), None)
+            .unwrap()
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        let neg_offset: Vec<i64> = search(&conn, "keyi", 50, -1, &test_images_dir(), None)
+            .unwrap()
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(neg_offset, base, "拼音分支负 offset 应与 0 等价");
+    }
+
+    #[test]
+    fn search_glued_fallback_reads_plain_text_row_only() {
+        let conn = init_db_in_memory().expect("init 失败");
+        // 多格式条目:纯文本行不含「第1」,HTML 行含「第1」——兜底只认纯文本那一行,不应命中它
+        let formats = [
+            items::FormatInput {
+                uti: items::UTI_PLAIN_TEXT,
+                data: "普通文字".as_bytes(),
+                file_path: None,
+            },
+            items::FormatInput {
+                uti: crate::clipboard::uti::UTI_HTML,
+                data: "<b>第1</b>".as_bytes(),
+                file_path: None,
+            },
+        ];
+        items::insert_or_update_multi(
+            &conn,
+            &formats,
+            crate::models::ContentKind::Text,
+            "普通文字",
+            &test_images_dir(),
+        )
+        .unwrap();
+        let good_id = items::insert_or_update(&conn, "第1条 好", &test_images_dir()).unwrap().id;
+
+        let r = search(&conn, "第1", 50, 0, &test_images_dir(), None).unwrap();
+        assert_eq!(r.len(), 1, "应只命中纯文本含「第1」的那条,实际: {}", r.len());
+        assert_eq!(r[0].id, good_id);
+    }
+
+    #[test]
+    fn search_two_glued_words_dedupe_across_words() {
+        let conn = init_db_in_memory().expect("init 失败");
+        let dir = test_images_dir();
+        let both = items::insert_or_update(&conn, "[走查] 第15条 示例", &dir).unwrap().id;
+        items::insert_or_update(&conn, "[走查] 第1条 甲", &dir).unwrap();
+        items::insert_or_update(&conn, "[走查] 共15条 乙", &dir).unwrap();
+
+        // 「第15条」同时被「第1」和「15条」兜底命中,跨词去重后只出现一次
+        let r = search(&conn, "第1 15条", 50, 0, &test_images_dir(), None).unwrap();
+        assert_eq!(r.len(), 3, "两词合并去重后应恰好 3 条,实际: {}", r.len());
+        let ids: Vec<i64> = r.iter().map(|i| i.id).collect();
+        let mut unique = ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), 3, "每个 id 只应出现一次,实际: {:?}", ids);
+        assert!(ids.contains(&both), "两边都命中的条目不应丢");
+        assert_eq!(count(&conn, "第1 15条", None).unwrap(), 3);
+    }
+
+    #[test]
+    fn search_glued_fallback_puts_pinned_first() {
+        let conn = init_db_in_memory().expect("init 失败");
+        let dir = test_images_dir();
+        let pinned = items::insert_or_update(&conn, "第1条 旧置顶", &dir).unwrap().id;
+        let recent = items::insert_or_update(&conn, "第1条 新未置顶", &dir).unwrap().id;
+        // 两条都只被兜底命中;置顶条目的复制时间更早,未置顶的更近
+        conn.execute(
+            "UPDATE clipboard_items SET last_copied_at = 1000 WHERE id = ?1",
+            params![pinned],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE clipboard_items SET last_copied_at = 2000 WHERE id = ?1",
+            params![recent],
+        )
+        .unwrap();
+        items::toggle_pin(&conn, pinned).unwrap();
+        // pinned_at 也固定成小值且未置顶那条更大:排序键的优先级必须是
+        // pinned DESC 在 pinned_at 之前,单独靠 pinned_at 排不出置顶优先
+        conn.execute(
+            "UPDATE clipboard_items SET pinned_at = 100 WHERE id = ?1",
+            params![pinned],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE clipboard_items SET pinned_at = 9000 WHERE id = ?1",
+            params![recent],
+        )
+        .unwrap();
+
+        let r = search(&conn, "第1", 50, 0, &test_images_dir(), None).unwrap();
+        assert_eq!(r.len(), 2, "应恰好命中 2 条,实际: {}", r.len());
+        assert_eq!(r[0].id, pinned, "置顶那条应排前,即使复制时间与置顶时间都更早");
+        assert_eq!(r[1].id, recent);
     }

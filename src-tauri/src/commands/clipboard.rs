@@ -501,7 +501,7 @@ pub fn toggle_pin(
     items::toggle_pin(&conn, id)
 }
 
-/// 搜索剪贴板历史(分页)。中文/混合查询走 FTS5 + bigram;「汉字紧挨字母数字」的混排词查询(如「第3」)整词 FTS 之外再按原文 LIKE 兜底合并;纯 ASCII 查询走拼音直搜合并(FTS + 三路 LIKE)。
+/// 搜索剪贴板历史(分页)。中文/混合查询走 FTS5 + bigram;词里兼有汉字与字母数字的混排词(如「第3」)整词 FTS 之外再按原文 LIKE 兜底合并;纯 ASCII 查询走拼音直搜合并(FTS + 三路 LIKE)。
 ///
 /// `kinds`:类型过滤(与 list_items 同一个口径;空 Vec 或 None = 不过滤)。
 #[tauri::command]
