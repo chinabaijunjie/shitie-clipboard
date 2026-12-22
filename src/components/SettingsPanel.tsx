@@ -83,7 +83,7 @@ export function SettingsPanel({
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState<string | null>(null)
   const shortcutRef = useRef<HTMLDivElement>(null)
-  const { stats, loading: statsLoading, error: statsError, clearAll } = useStorageStats()
+  const { stats, loading: statsLoading, error: statsError, clearAll, refresh: refreshStats } = useStorageStats()
   // 「向下滚动查看更多」:内容折叠且用户还没滚过时,在滚动区底部给个提示
   const { ref: scrollRef, onScroll, hintVisible } = useScrollBottomHint()
 
@@ -134,7 +134,7 @@ export function SettingsPanel({
     return () => window.removeEventListener('keydown', onKey, true)
   }, [shortcutEditing])
 
-  /** 保存设置(即时) + 2 秒「已保存」提示 */
+  /** 保存设置(即时) + 2 秒「已保存」提示 + 保存后刷新存储统计 */
   const save = useCallback(
     async (patch: Partial<Settings>) => {
       setError(null)
@@ -145,9 +145,16 @@ export function SettingsPanel({
         window.setTimeout(() => setSaved(null), 2000)
       } catch (e) {
         setError(toErrorMessage(e))
+      } finally {
+        // 保存后无条件刷新统计,不在前端判断「哪几个字段会触发后端清理」:
+        // 清理规则在后端 src-tauri/src/commands/settings.rs 的 cleanup_limits_changed,
+        // 前端抄一份会漂;且失败里有一类是「设置已存上但按新上限清理失败」
+        // (SETTINGS_CLEANUP_FAILED),那时可能已删掉一部分,统计同样该刷新。
+        // 多一次统计请求没有可见代价(refresh 不置 loading,卡片不闪)。
+        void refreshStats()
       }
     },
-    [settings, onUpdate],
+    [settings, onUpdate, refreshStats],
   )
 
   /** 切换开机自启(dev 构建下不可用) */
