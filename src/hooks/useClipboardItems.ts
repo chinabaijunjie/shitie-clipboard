@@ -159,7 +159,7 @@ export interface UseClipboardItemsResult {
   search: (query: string) => Promise<void>
   /** 立即退出搜索模式并回到全量列表(面板呼出复位专用)。不在搜索模式时空转。失败置 error、不向上抛。 */
   resetToFullList: () => Promise<void>
-  /** 加载失败后重试:按当前搜索词与筛选重拉第 0 页(就是 `reload`);失败置 error、不向上抛。 */
+  /** 加载失败后重试:按当前搜索词与筛选重拉第 0 页(就是 `reload`;同时复位触底的『加载失败，下滑重试』提示);失败置 error、不向上抛。 */
   retry: () => Promise<void>
   /** 把指定 id 的条目移到列表最前(回填后前置)。同步更新本地列表。 */
   moveToFront: (id: number) => void
@@ -213,6 +213,7 @@ export function useClipboardItems(): UseClipboardItemsResult {
       setItems(page.items)
       setTotal(page.total)
     } catch (e) {
+      console.error('[clipboard] 加载列表失败:', e)
       setError(toErrorMessage(e))
     } finally {
       setLoading(false)

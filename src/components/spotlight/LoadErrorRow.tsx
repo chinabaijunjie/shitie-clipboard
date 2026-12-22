@@ -13,8 +13,9 @@ interface LoadErrorRowProps {
 
 export function LoadErrorRow({ message, onRetry }: LoadErrorRowProps) {
   return (
-    // <p> 与 className 同 SpotlightPanel 原错误分支,一个字不改
-    <p className="py-8 text-center text-xs text-destructive">
+    // 错误行是居中红字;样式是用户可见的契约,改动须同步 LoadErrorRow.test.tsx 的字面量断言
+    // role="alert":读屏软件主动播报「加载失败」(与 StorageStatsPanel 的统计错误行同口径)
+    <p role="alert" className="py-8 text-center text-xs text-destructive">
       <span>加载失败:{message}</span>
       {/* 重试与红字同一行、随行居中;颜色继承本行 <p> 的 text-destructive */}
       <button type="button" data-testid="list-retry" className="ml-2 underline underline-offset-2" onClick={onRetry}>

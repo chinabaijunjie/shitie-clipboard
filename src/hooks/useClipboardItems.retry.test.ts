@@ -4,7 +4,7 @@
  * 覆盖:
  * - 初次加载失败 → error 有值;retry() 重拉第 0 页(list_items,limit 50 / offset 0)成功
  *   → error 清空、items 等于返回的列表
- * - retry() 再失败 → error 有值、retry() 不 reject、items 保持空数组
+ * - retry() 再失败 → error 有值、retry() 不 reject、items 保持空数组、console.error 留痕恰好一次
  * - 搜索模式失败后 retry():调的是 search_items 且带上原 query 与 offset 0;
  *   先 setKindFilter(['text']) 再失败时 kinds 原样带上(['text'])
  *
@@ -110,30 +110,40 @@ describe('useClipboardItems retry(加载失败后重试)', () => {
     expect(result.current.loading).toBe(false)
   })
 
-  it('retry() 再失败:error 有值、retry() 不 reject、items 保持空数组', async () => {
+  it('retry() 再失败:error 有值、retry() 不 reject、items 保持空数组、console.error 留痕恰好一次', async () => {
+    // 重拉失败现在留 console.error 痕迹(与 loadMore 口径一致):这里静音,并把留痕变成断言
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     mockState.callData = {
       list_items: () => {
         throw new Error('数据库打不开')
       },
     }
 
-    const { result } = renderHook(() => useClipboardItems())
-    await flushAsync()
-    expect(result.current.error).toBe('数据库打不开')
+    try {
+      const { result } = renderHook(() => useClipboardItems())
+      await flushAsync()
+      expect(result.current.error).toBe('数据库打不开')
 
-    await act(async () => {
-      await expect(result.current.retry()).resolves.toBeUndefined()
-    })
-    // 失败被 reload 置 error、不向上抛;列表保持空
-    expect(result.current.error).toBe('数据库打不开')
-    expect(result.current.items).toEqual([])
-    // 初次 + retry,共 2 次 list_items,都是第 0 页
-    const listCalls = callsOf('list_items')
-    expect(listCalls).toHaveLength(2)
-    expect(listCalls[1]?.offset).toBe(0)
+      await act(async () => {
+        await expect(result.current.retry()).resolves.toBeUndefined()
+      })
+      // 失败被 reload 置 error、不向上抛;列表保持空
+      expect(result.current.error).toBe('数据库打不开')
+      expect(result.current.items).toEqual([])
+      // 初次 + retry,共 2 次 list_items,都是第 0 页
+      const listCalls = callsOf('list_items')
+      expect(listCalls).toHaveLength(2)
+      expect(listCalls[1]?.offset).toBe(0)
+      // 留痕断言:恰好一条 console.error(初次失败走挂载 effect 的 catch,不打日志)
+      expect(errorSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      errorSpy.mockRestore()
+    }
   })
 
   it('搜索模式失败后 retry():调 search_items 且带上原 query、offset 0;kinds 原样带上', async () => {
+    // 两次搜索失败都走 reload 的 catch(现在会留 console.error 痕迹):静音并把留痕次数变成断言
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     let searchFails = true
     mockState.callData = {
       // 挂载的全量加载照常成功,失败只发生在搜索
@@ -144,46 +154,53 @@ describe('useClipboardItems retry(加载失败后重试)', () => {
       },
     }
 
-    const { result } = renderHook(() => useClipboardItems())
-    await flushAsync()
-    expect(result.current.error).toBeNull()
+    try {
+      const { result } = renderHook(() => useClipboardItems())
+      await flushAsync()
+      expect(result.current.error).toBeNull()
 
-    // 搜索失败:query 已记进 ref,error 有值
-    await act(async () => {
-      await result.current.search('关键词')
-    })
-    expect(result.current.error).toBe('搜索层抖动')
+      // 搜索失败:query 已记进 ref,error 有值
+      await act(async () => {
+        await result.current.search('关键词')
+      })
+      expect(result.current.error).toBe('搜索层抖动')
 
-    // retry:按当前搜索词重拉第 0 页 → search_items,query/offset 原样
-    searchFails = false
-    await act(async () => {
-      await result.current.retry()
-    })
-    const searchCalls = callsOf('search_items')
-    expect(searchCalls).toHaveLength(2) // search('关键词') 一次 + retry 一次
-    expect(searchCalls[1]?.query).toBe('关键词')
-    expect(searchCalls[1]?.offset).toBe(0)
-    expect(result.current.error).toBeNull()
-    expect(result.current.items).toEqual([makeItem(9, '命中甲')])
+      // retry:按当前搜索词重拉第 0 页 → search_items,query/offset 原样
+      searchFails = false
+      await act(async () => {
+        await result.current.retry()
+      })
+      const searchCalls = callsOf('search_items')
+      expect(searchCalls).toHaveLength(2) // search('关键词') 一次 + retry 一次
+      expect(searchCalls[1]?.query).toBe('关键词')
+      expect(searchCalls[1]?.offset).toBe(0)
+      expect(result.current.error).toBeNull()
+      expect(result.current.items).toEqual([makeItem(9, '命中甲')])
 
-    // 先设类型筛选再失败:retry 时 kinds 原样带上(['text'])
-    await act(async () => {
-      await result.current.setKindFilter(['text'])
-    })
-    searchFails = true
-    await act(async () => {
-      await result.current.search('关键词')
-    })
-    expect(result.current.error).toBe('搜索层抖动')
-    searchFails = false
-    await act(async () => {
-      await result.current.retry()
-    })
-    const allSearchCalls = callsOf('search_items')
-    const lastArgs = allSearchCalls[allSearchCalls.length - 1]
-    expect(lastArgs?.query).toBe('关键词')
-    expect(lastArgs?.kinds).toEqual(['text'])
-    expect(lastArgs?.offset).toBe(0)
-    expect(result.current.error).toBeNull()
+      // 先设类型筛选再失败:retry 时 kinds 原样带上(['text'])
+      await act(async () => {
+        await result.current.setKindFilter(['text'])
+      })
+      searchFails = true
+      await act(async () => {
+        await result.current.search('关键词')
+      })
+      expect(result.current.error).toBe('搜索层抖动')
+      searchFails = false
+      await act(async () => {
+        await result.current.retry()
+      })
+      const allSearchCalls = callsOf('search_items')
+      const lastArgs = allSearchCalls[allSearchCalls.length - 1]
+      expect(lastArgs?.query).toBe('关键词')
+      expect(lastArgs?.kinds).toEqual(['text'])
+      expect(lastArgs?.offset).toBe(0)
+      expect(result.current.error).toBeNull()
+
+      // 留痕断言:恰好两条 console.error(两次 search 失败,各走一次 reload 的 catch;挂载/成功路径不打日志)
+      expect(errorSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      errorSpy.mockRestore()
+    }
   })
 })
