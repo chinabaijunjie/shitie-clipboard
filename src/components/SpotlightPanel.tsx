@@ -43,7 +43,7 @@ import { usePanelKeyboard } from '@components/spotlight/usePanelKeyboard'
 
 // 状态位与键盘的纯逻辑实现在 spotlight/ 下,这里转发导出,调用方与测试的 import 路径不变
 export type { ProbeStatus, StatusKind, StatusIndicator } from '@components/spotlight/status'
-export { WATCHER_STOPPED_LABEL, SHORTCUT_FAILED_LABEL, EVENTS_FAILED_LABEL, statusIndicator } from '@components/spotlight/status'
+export { WATCHER_STOPPED_LABEL, SHORTCUT_FAILED_LABEL, SHORTCUT_UNREADABLE_LABEL, EVENTS_FAILED_LABEL, statusIndicator } from '@components/spotlight/status'
 export { nextIndex, hasCommandModifier } from '@components/spotlight/keyboard'
 
 interface SpotlightPanelProps {

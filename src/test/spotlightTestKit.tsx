@@ -49,6 +49,8 @@ const fakeBackend = vi.hoisted(() => {
     shortcutStatus: { registered: boolean; error: string | null }
     /** 测试塞进来的「下一次 get_shortcut_status 的拒绝错误」;null = 正常返回。用完即清空(照 nextDeleteError 的做法) */
     nextShortcutStatusError: unknown
+    /** get_shortcut_status 连续拒绝的剩余次数;>0 时拒绝并减一(用完为止),驱动「读失败自动重试」路径 */
+    shortcutStatusFailTimes: number
     /** 捕获 listen 注册的 added 回调(用例可手动触发后端 emit);null = 未注册/已注销 */
     listenCallback: ((event: { payload: unknown }) => void) | null
     /** 捕获 listen 注册的 window://shown 回调(用例可手动触发「面板已显示」);null = 未注册/已注销 */
@@ -61,6 +63,7 @@ const fakeBackend = vi.hoisted(() => {
     nextDeleteError: null,
     shortcutStatus: { registered: true, error: null },
     nextShortcutStatusError: null,
+    shortcutStatusFailTimes: 0,
     listenCallback: null,
     shownCallback: null,
     gates: {},
@@ -144,6 +147,11 @@ const fakeBackend = vi.hoisted(() => {
           const err = state.nextShortcutStatusError
           state.nextShortcutStatusError = null
           throw err
+        }
+        // 测试可指定「连续失败 N 次」(读失败自动重试路径用);>0 拒绝并减一,用完为止
+        if (state.shortcutStatusFailTimes > 0) {
+          state.shortcutStatusFailTimes -= 1
+          throw new Error('读取失败(连续失败)')
         }
         return state.shortcutStatus
       }
@@ -262,7 +270,7 @@ export function pinnedPlusTwo(): ClipboardItem[] {
 /**
  * 重置假后端状态(各测试文件 beforeEach 统一调):条目回默认三文本夹具,
  * 清空调用日志、「下一次 delete_item / get_shortcut_status 的拒绝错误」、
- * 快捷键注册状态(回「已注册」)、「listen 捕获回调」「命令闸门」状态。
+ * get_shortcut_status 连续失败次数、快捷键注册状态(回「已注册」)、「listen 捕获回调」「命令闸门」状态。
  */
 export function resetFakeBackend(): void {
   fakeBackend.state.items = threeTextItems()
@@ -270,6 +278,7 @@ export function resetFakeBackend(): void {
   fakeBackend.state.nextDeleteError = null
   fakeBackend.state.shortcutStatus = { registered: true, error: null }
   fakeBackend.state.nextShortcutStatusError = null
+  fakeBackend.state.shortcutStatusFailTimes = 0
   fakeBackend.state.listenCallback = null
   fakeBackend.state.shownCallback = null
   fakeBackend.state.gates = {}

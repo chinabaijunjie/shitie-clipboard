@@ -18,7 +18,7 @@ import { callsOf, fakeBackend, renderLoadedPanel, resetFakeBackend, selectedRowI
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 
-import { EVENTS_FAILED_LABEL, SHORTCUT_FAILED_LABEL, WATCHER_STOPPED_LABEL, statusIndicator } from '@components/SpotlightPanel'
+import { EVENTS_FAILED_LABEL, SHORTCUT_FAILED_LABEL, SHORTCUT_UNREADABLE_LABEL, WATCHER_STOPPED_LABEL, statusIndicator } from '@components/SpotlightPanel'
 import { __resetWatcherStoppedForTest } from '@hooks/useWatcherStopped'
 
 // 按事件名存回调的 event mock(本文件私有;面板数据 hook 只注册 added,
@@ -200,6 +200,37 @@ describe('statusIndicator 快捷键没注册成功(纯函数)', () => {
 })
 
 // ============================================================
+// 纯函数 statusIndicator:快捷键状态读不到(重试一次仍读不到)的呈现与优先级
+// ============================================================
+
+describe('statusIndicator 快捷键状态读不到(纯函数)', () => {
+  it("后端状态读不到('unreadable')→ shortcut 种类 + 未知提示文案常量(探活已就绪)", () => {
+    expect(statusIndicator('ready', false, 'unreadable')).toEqual({
+      kind: 'shortcut',
+      label: SHORTCUT_UNREADABLE_LABEL,
+    })
+  })
+
+  it('监听已停止优先于快捷键状态读不到(两者同现时仍显示停止)', () => {
+    expect(statusIndicator('ready', true, 'unreadable')).toEqual({
+      kind: 'stopped',
+      label: WATCHER_STOPPED_LABEL,
+    })
+  })
+
+  it('事件监听注册失败优先于快捷键状态读不到(两者同现时显示事件失败)', () => {
+    expect(statusIndicator('ready', false, 'unreadable', true)).toEqual({
+      kind: 'events',
+      label: EVENTS_FAILED_LABEL,
+    })
+  })
+
+  it('快捷键未知提示文案常量值一字不差(界面与测试共用这一份文案)', () => {
+    expect(SHORTCUT_UNREADABLE_LABEL).toBe('快捷键状态未知，请到设置里确认')
+  })
+})
+
+// ============================================================
 // 集成:真实组件 + 假后端,面板后端就绪后读取快捷键注册状态并显示
 // ============================================================
 
@@ -232,18 +263,42 @@ describe('SpotlightPanel 快捷键没注册成功显示(集成)', () => {
     expect(screen.queryByRole('status')).toBeNull()
   })
 
-  it('读快捷键状态出错:顶栏没有快捷键提示,状态位照常显示探活结果', async () => {
-    // 静音并捕获生产代码的 console.warn:不污染测试输出,也顺手断言兜底路径真的走了
+  // 2026-12-22 行为变更:读失败不再停在「不知道」亮绿点——自动重试一次;
+  // 第一次失败、重试成功的落点与旧行为的对外呈现一致(绿点在、无提示),但必须恰好读两次。
+  it('读快捷键状态第一次失败、重试成功:恰好读两次,绿点在,无快捷键提示', async () => {
+    // 静音并捕获生产代码的 console.warn:不污染测试输出,也顺手断言重试前的失败真的留了记录
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     fakeBackend.state.nextShortcutStatusError = new Error('读取失败')
     try {
       await renderLoadedPanel()
 
-      await waitFor(() => expect(callsOf('get_shortcut_status')).toHaveLength(1))
+      await waitFor(() => expect(callsOf('get_shortcut_status')).toHaveLength(2))
+      // 重试成功,状态落在 ok:不出现任何快捷键提示
+      expect(warnSpy).toHaveBeenCalledTimes(1)
       expect(warnSpy).toHaveBeenCalledWith('[shortcut_status] 读取失败:', expect.any(Error))
-      expect(screen.queryByText(SHORTCUT_FAILED_LABEL)).toBeNull()
       expect(screen.queryByRole('status')).toBeNull()
       expect(screen.getByTitle('后端就绪')).toBeInTheDocument()
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('读快捷键状态两次都失败:琥珀点提示「快捷键状态未知」且可点进设置,warn 两条,绿点不在', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const onOpenSettings = vi.fn()
+    fakeBackend.state.shortcutStatusFailTimes = 2
+    try {
+      await renderLoadedPanel(3, { onOpenSettings })
+
+      // 重试一次后仍失败:恰好读两次(不无限重试),右上角换成琥珀点提示
+      expect(callsOf('get_shortcut_status')).toHaveLength(2)
+      const statusEl = await screen.findByRole('status')
+      expect(statusEl.textContent).toBe(SHORTCUT_UNREADABLE_LABEL)
+      expect(warnSpy).toHaveBeenCalledTimes(2)
+      // 点提示那一行直达设置页;「后端就绪」绿点被提示取代
+      fireEvent.click(statusEl)
+      expect(onOpenSettings).toHaveBeenCalledTimes(1)
+      expect(screen.queryByTitle('后端就绪')).toBeNull()
     } finally {
       warnSpy.mockRestore()
     }
