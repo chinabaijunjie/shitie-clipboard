@@ -777,7 +777,7 @@ describe('useClipboardItems removed 事件(后端删除联动)', () => {
     expect(result.current.total).toBe(1)
   })
 
-  it('removed 监听注册失败(重试耗尽)→ console.error、listenFailed 仍 false、added 通道照常', async () => {
+  it('removed 监听注册失败(重试耗尽)→ removedListenFailed 为 true、listenFailed 仍 false、added 通道照常', async () => {
     // 按事件名定向注入:removed 的 3 次尝试全失败,added 不受影响(不靠注册顺序碰运气)
     mockState.listenRejectTimes = { 'clipboard://removed': 99 }
     mockState.callData = { list_items: [makeItem(1, '甲')] }
@@ -793,6 +793,7 @@ describe('useClipboardItems removed 事件(后端删除联动)', () => {
     expect(mockState.listenCallbacks['clipboard://added']).toBeTruthy()
     expect(mockState.listenCallbacks['clipboard://removed']).toBeUndefined()
     expect(result.current.listenFailed).toBe(false) // 重试未耗尽,不算失败
+    expect(result.current.removedListenFailed).toBe(false)
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000) // 第一次重试(失败)
@@ -802,10 +803,11 @@ describe('useClipboardItems removed 事件(后端删除联动)', () => {
     })
 
     expect(mockState.listenCallbacks['clipboard://removed']).toBeUndefined()
-    // removed 通道失败不点亮 added 的 listenFailed
+    // removed 通道失败点亮它自己的标志;不点亮 added 的 listenFailed
+    expect(result.current.removedListenFailed).toBe(true)
     expect(result.current.listenFailed).toBe(false)
     expect(errorSpy).toHaveBeenCalledWith(
-      '[clipboard] removed 监听注册失败(已重试):',
+      '[useTauriEvent] 注册 clipboard://removed 监听失败(已重试):',
       expect.anything(),
     )
 
@@ -815,9 +817,346 @@ describe('useClipboardItems removed 事件(后端删除联动)', () => {
     })
     expect(result.current.items.map((it) => it.id)).toEqual([2, 1])
     expect(result.current.listenFailed).toBe(false)
+    expect(result.current.removedListenFailed).toBe(true)
 
     errorSpy.mockRestore()
     vi.useRealTimers()
+  })
+
+  it('total 账目漂移(比已加载数还小)→ 钳位到 0,不出负数', async () => {
+    // 库里只剩 1 条但前端 total 也是 1;removed 一次推来 3 个 id(2 不在列表,90/91 没加载出来)
+    mockState.callData = {
+      list_items: { items: [makeItem(1, '甲'), makeItem(2, '乙')], total: 1 },
+    }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    act(() => {
+      emitTauriEvent('clipboard://removed', { ids: [2, 90, 91] })
+    })
+
+    // total 1 - 3 = -2 → 钳到 0(钳位生效即账目已漂移,最坏退化为 hasMore 假 false)
+    expect(result.current.items.map((it) => it.id)).toEqual([1])
+    expect(result.current.total).toBe(0)
+    expect(result.current.hasMore).toBe(false) // 1 >= 0
+  })
+
+  it('removed 后 hasMore 由派生值重算:3 条、total 3,removed [1] → hasMore false', async () => {
+    // 3 条加载、total 3 → hasMore false 起步;若 removed 后 total 忘了减(2 < 3)hasMore 会翻 true
+    mockState.callData = {
+      list_items: { items: [makeItem(1, '甲'), makeItem(2, '乙'), makeItem(3, '丙')], total: 3 },
+    }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+    expect(result.current.hasMore).toBe(false)
+
+    act(() => {
+      emitTauriEvent('clipboard://removed', { ids: [1] })
+    })
+
+    // 2 条 / total 2:hasMore 必须随派生值重算,保持 false
+    expect(result.current.items.map((it) => it.id)).toEqual([2, 3])
+    expect(result.current.total).toBe(2)
+    expect(result.current.hasMore).toBe(false)
+  })
+})
+
+// ============================================================
+// 数据版本守卫(在途请求 vs added/removed 事件竞态)
+// 管的是什么:列表请求在途期间后端删 / 增了条目,旧响应落地会把已删的行带回列表、
+// 把 total 盖回旧值。事件成功 apply 后数据版本 +1;loadMore 落地前版本变了整页丢弃,
+// reload 用重取环再取一轮(上限 3 轮)。校验失败 / 搜索模式忽略 / 空 ids 不改版本。
+// 悬着的请求用闸门 Promise 钉住在途窗口(照 resetToFullList 用例的写法)。
+// ============================================================
+
+describe('useClipboardItems 数据版本守卫(在途请求 vs 事件竞态)', () => {
+  /** 造一批连续 id 的条目 */
+  function makeRange(from: number, to: number): ClipboardItem[] {
+    return Array.from({ length: to - from + 1 }, (_, i) => makeItem(from + i, `条目${from + i}`))
+  }
+
+  it('loadMore 在途来了 removed(含那一页里的 id)→ 这一页被丢弃,再触发用新 offset 取到干净的一页', async () => {
+    // 首页 2 条、库里共 4 条 → hasMore true;第 2 页是 [3, 4]
+    mockState.callData = {
+      list_items: (args: { offset?: number } | undefined) =>
+        (args?.offset ?? 0) === 0
+          ? { items: [makeItem(1, '甲'), makeItem(2, '乙')], total: 4 }
+          : { items: [makeItem(3, '丙'), makeItem(4, '丁')], total: 4 },
+    }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+    expect(result.current.items.map((it) => it.id)).toEqual([1, 2])
+    expect(result.current.hasMore).toBe(true)
+
+    // list_items 挂闸门:loadMore 的请求悬着(在途快照仍含 id=3)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mockState.callData.list_items = () =>
+      gate.then(() => ({ items: [makeItem(3, '丙'), makeItem(4, '丁')], total: 4 }))
+
+    let loadingPage!: Promise<void>
+    act(() => {
+      loadingPage = result.current.loadMore()
+    })
+    await flushAsync() // 请求已发出,悬在闸门上
+
+    // 在途期间后端删了第 2 页里的 id=3:事件先落地(id 不在列表,只减 total、版本 +1)
+    act(() => {
+      emitTauriEvent('clipboard://removed', { ids: [3] })
+    })
+    expect(result.current.total).toBe(3)
+
+    // 放行:旧页(含已删的 id=3、total 4)落地 → 版本已变,整页丢弃
+    release()
+    await act(async () => {
+      await loadingPage
+    })
+    expect(result.current.items.map((it) => it.id)).toEqual([1, 2]) // 已删的 id=3 没被带回
+    expect(result.current.total).toBe(3) // 没被盖回旧值 4
+    expect(result.current.loadingMore).toBe(false) // 复位
+    expect(result.current.hasMore).toBe(true) // 保持 true(2 < 3),触底会再触发
+
+    // 再触发一次 loadMore:用新的 offset(= 2)取到干净的一页
+    const offsets: Array<number | undefined> = []
+    mockState.callData.list_items = (args: { offset?: number } | undefined) => {
+      offsets.push(args?.offset)
+      return { items: [makeItem(4, '丁')], total: 3 }
+    }
+    await act(async () => {
+      await result.current.loadMore()
+    })
+    expect(offsets).toEqual([2])
+    expect(result.current.items.map((it) => it.id)).toEqual([1, 2, 4])
+    expect(result.current.total).toBe(3)
+    expect(result.current.hasMore).toBe(false)
+  })
+
+  it('loadMore 在途来了 added → 这一页同样丢弃(added 已入列表,total 不被旧页盖回)', async () => {
+    mockState.callData = {
+      list_items: (args: { offset?: number } | undefined) =>
+        (args?.offset ?? 0) === 0
+          ? { items: [makeItem(1, '甲'), makeItem(2, '乙')], total: 4 }
+          : { items: [makeItem(3, '丙'), makeItem(4, '丁')], total: 4 },
+    }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mockState.callData.list_items = () =>
+      gate.then(() => ({ items: [makeItem(3, '丙'), makeItem(4, '丁')], total: 4 }))
+
+    let loadingPage!: Promise<void>
+    act(() => {
+      loadingPage = result.current.loadMore()
+    })
+    await flushAsync()
+
+    // 在途期间来了 added:入列表、total +1、版本 +1
+    act(() => {
+      emitTauriEvent('clipboard://added', makeItem(9, '新复制'))
+    })
+    expect(result.current.items.map((it) => it.id)).toEqual([9, 1, 2])
+    expect(result.current.total).toBe(5)
+
+    release()
+    await act(async () => {
+      await loadingPage
+    })
+
+    // 旧页(total 4)不落地:第 2 页的 id 没被追加,total 保持 5
+    expect(result.current.items.map((it) => it.id)).toEqual([9, 1, 2])
+    expect(result.current.total).toBe(5)
+    expect(result.current.loadingMore).toBe(false)
+    expect(result.current.hasMore).toBe(true) // 3 < 5
+  })
+
+  it('reload 在途来了 removed → 重取一轮:最终列表没有已删的 id、total 对,请求恰好 2 次', async () => {
+    mockState.callData = { list_items: [makeItem(1, '甲'), makeItem(2, '乙')] }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+    const listCallsBefore = vi.mocked(call).mock.calls.filter(([cmd]) => cmd === 'list_items').length
+
+    // reload 第 1 轮挂闸门,响应是「删除前的旧快照」(仍含 id=2);第 2 轮直接回干净页
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let round = 0
+    mockState.callData.list_items = () => {
+      round += 1
+      if (round === 1) return gate.then(() => ({ items: [makeItem(1, '甲'), makeItem(2, '乙')], total: 2 }))
+      return { items: [makeItem(1, '甲')], total: 1 }
+    }
+
+    let reloading!: Promise<void>
+    act(() => {
+      reloading = result.current.retry()
+    })
+    await flushAsync()
+
+    // 在途期间后端删了 id=2:事件先落地,版本 +1 → 第 1 轮的旧快照作废
+    act(() => {
+      emitTauriEvent('clipboard://removed', { ids: [2] })
+    })
+    expect(result.current.items.map((it) => it.id)).toEqual([1])
+    expect(result.current.total).toBe(1)
+
+    release()
+    await act(async () => {
+      await reloading
+    })
+
+    expect(result.current.items.map((it) => it.id)).toEqual([1]) // 已删的 id=2 没被带回
+    expect(result.current.total).toBe(1)
+    // 本轮 reload 恰好 2 次请求(初次加载之外:作废的 1 次 + 重取的 1 次)
+    const listCalls = vi.mocked(call).mock.calls.filter(([cmd]) => cmd === 'list_items')
+    expect(listCalls).toHaveLength(listCallsBefore + 2)
+  })
+
+  it('连续三轮都不稳定 → 采用第三轮的页,请求恰好 3 次(不死循环)', async () => {
+    mockState.callData = { list_items: makeRange(1, 3) }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+    const listCallsBefore = vi.mocked(call).mock.calls.filter(([cmd]) => cmd === 'list_items').length
+
+    // 每轮各挂一个闸门,响应各不相同(采用了第几轮,看列表内容就知道)
+    const releases: Array<() => void> = []
+    const pages = [
+      { items: [makeItem(5, '第五轮')], total: 5 },
+      { items: [makeItem(6, '第六轮')], total: 6 },
+      { items: [makeItem(7, '第七轮')], total: 7 },
+    ]
+    let round = 0
+    mockState.callData.list_items = () => {
+      const idx = round
+      round += 1
+      return new Promise((resolve) => {
+        releases.push(() => resolve(pages[idx]))
+      })
+    }
+
+    let reloading!: Promise<void>
+    act(() => {
+      reloading = result.current.retry()
+    })
+    await flushAsync() // 第 1 轮悬着
+    act(() => {
+      emitTauriEvent('clipboard://removed', { ids: [97] })
+    }) // 版本 +1 → 第 1 轮作废
+    releases[0]()
+    await flushAsync() // 第 2 轮悬着
+    act(() => {
+      emitTauriEvent('clipboard://removed', { ids: [98] })
+    }) // 版本 +1 → 第 2 轮作废
+    releases[1]()
+    await flushAsync() // 第 3 轮悬着
+    act(() => {
+      emitTauriEvent('clipboard://removed', { ids: [99] })
+    }) // 第 3 轮落地前仍被撞:到上限,采用最后一页
+    releases[2]()
+
+    await act(async () => {
+      await reloading
+    })
+
+    expect(result.current.items.map((it) => it.id)).toEqual([7]) // 第三轮的页
+    expect(result.current.total).toBe(7)
+    const listCalls = vi.mocked(call).mock.calls.filter(([cmd]) => cmd === 'list_items')
+    expect(listCalls).toHaveLength(listCallsBefore + 3) // 恰好 3 次,不死循环
+  })
+
+  it('搜索模式在途来了 removed:被忽略、版本不变 → 重拉不重取(请求恰好 1 次)', async () => {
+    mockState.callData = {
+      list_items: [makeItem(1, '甲'), makeItem(2, '乙')],
+      search_items: [makeItem(1, '甲')],
+    }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    await act(async () => {
+      await result.current.search('甲')
+    })
+    expect(result.current.searchQuery).toBe('甲')
+    const searchCallsBefore = vi.mocked(call).mock.calls.filter(([cmd]) => cmd === 'search_items').length
+
+    // 搜索重拉挂闸门
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mockState.callData.search_items = () => gate.then(() => ({ items: [makeItem(1, '甲')], total: 1 }))
+
+    let reloading!: Promise<void>
+    act(() => {
+      reloading = result.current.retry()
+    })
+    await flushAsync()
+
+    // 在途期间来了 removed:搜索模式下被忽略(快照口径),版本不变
+    act(() => {
+      emitTauriEvent('clipboard://removed', { ids: [1] })
+    })
+    expect(result.current.items.map((it) => it.id)).toEqual([1])
+
+    release()
+    await act(async () => {
+      await reloading
+    })
+
+    // 版本没变 → 不重取,恰好 1 次请求,快照照常采用
+    const searchCalls = vi.mocked(call).mock.calls.filter(([cmd]) => cmd === 'search_items')
+    expect(searchCalls).toHaveLength(searchCallsBefore + 1)
+    expect(result.current.items.map((it) => it.id)).toEqual([1])
+    expect(result.current.total).toBe(1)
+  })
+
+  it('removed payload 不合法 → 版本不变,在途的 loadMore 页不被丢弃', async () => {
+    mockState.callData = {
+      list_items: (args: { offset?: number } | undefined) =>
+        (args?.offset ?? 0) === 0
+          ? { items: [makeItem(1, '甲'), makeItem(2, '乙')], total: 4 }
+          : { items: [makeItem(3, '丙'), makeItem(4, '丁')], total: 4 },
+    }
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { result } = renderHook(() => useClipboardItems())
+      await flushAsync()
+
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      mockState.callData.list_items = () =>
+        gate.then(() => ({ items: [makeItem(3, '丙'), makeItem(4, '丁')], total: 4 }))
+
+      let loadingPage!: Promise<void>
+      act(() => {
+        loadingPage = result.current.loadMore()
+      })
+      await flushAsync()
+
+      // 在途期间来了不合法的 removed payload:只记日志,列表与版本都不动
+      act(() => {
+        emitTauriEvent('clipboard://removed', { ids: '不是数组' })
+      })
+      expect(errorSpy).toHaveBeenCalledWith('[clipboard] removed 事件 payload 校验失败:', expect.anything())
+
+      release()
+      await act(async () => {
+        await loadingPage
+      })
+
+      // 版本没变 → 页照常合并(没有被版本守卫丢弃)
+      expect(result.current.items.map((it) => it.id)).toEqual([1, 2, 3, 4])
+      expect(result.current.total).toBe(4)
+    } finally {
+      errorSpy.mockRestore()
+    }
   })
 })
 

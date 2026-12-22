@@ -462,6 +462,37 @@ describe('SpotlightPanel 事件监听注册失败显示(集成)', () => {
     }
   })
 
+  // removed 通道(已清理 / 清空历史后的删行通知)注册耗尽同样并入「事件监听失败」提示:
+  // 通道死后幽灵行 + 偏大 total 回归,用户必须有一条可见线索,文案沿用 EVENTS_FAILED_LABEL。
+  it('removed 通道注册 3 次都失败:同样出现提示,之后不再重试', async () => {
+    statusMock.failTimes['clipboard://removed'] = 3
+    const errorSpy = useFakeTimersAndCaptureErrors()
+    try {
+      await renderLoadedPanel()
+      // 第 1 次注册已在挂载时发生并失败(added / shown 不受影响,按事件名定向注入)
+      expect(statusMock.callCounts['clipboard://removed']).toBe(1)
+
+      await advance(1000)
+      expect(statusMock.callCounts['clipboard://removed']).toBe(2)
+      await advance(3000)
+      expect(statusMock.callCounts['clipboard://removed']).toBe(3)
+
+      const statusEl = await screen.findByRole('status')
+      expect(statusEl.textContent).toBe(EVENTS_FAILED_LABEL)
+      expect(errorSpy).toHaveBeenCalledWith(
+        '[useTauriEvent] 注册 clipboard://removed 监听失败(已重试):',
+        expect.any(Error),
+      )
+
+      // 再推进 60 秒:重试已耗尽,listen 不再被调
+      await advance(60_000)
+      expect(statusMock.callCounts['clipboard://removed']).toBe(3)
+    } finally {
+      vi.useRealTimers()
+      errorSpy.mockRestore()
+    }
+  })
+
   it('「监听已停止」通道注册 3 次都失败:同样出现提示(与应用级模块共用同一档),之后不再重试', async () => {
     statusMock.failTimes['clipboard://watcher-stopped'] = 3
     const errorSpy = useFakeTimersAndCaptureErrors()

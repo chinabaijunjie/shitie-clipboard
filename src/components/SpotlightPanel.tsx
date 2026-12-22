@@ -52,7 +52,7 @@ interface SpotlightPanelProps {
 
 export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
   const {
-    items, loading, error, listenFailed,
+    items, loading, error, listenFailed, removedListenFailed,
     total, hasMore, loadingMore, loadMoreFailed,
     loadMore, searchQuery, kindFilter, setKindFilter,
     deleteItem, search, resetToFullList,
@@ -74,8 +74,12 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
 
   const fullText = useItemFullText(selectedItem)
 
-  // 三条事件通道(shown / added / watcher-stopped)任一订阅重试耗尽
-  const eventsBroken = shownListenFailed || listenFailed || watcherListenFailed
+  // 四条事件通道(shown / added / watcher-stopped / removed)任一订阅重试耗尽。
+  // removed 那条的后果:已清理的条目可能留在列表里(搜索 / 筛选 / 重启后恢复)。
+  // 它不复用 added 的 listenFailed——那条文案口径是「新复制的内容不会实时出现」,
+  // 而 added 通道并未失败,提示会误导;四条统一并进右上角现成的「事件监听失败，
+  // 请重启应用」(EVENTS_FAILED_LABEL,对 removed 通道也准确)。
+  const eventsBroken = shownListenFailed || listenFailed || watcherListenFailed || removedListenFailed
   // 右上角状态位:watcherStopped 优先于一切,事件监听失败次之,快捷键没注册成功再次之,详情见 statusIndicator
   const status = statusIndicator(probe, watcherStopped, shortcutState, eventsBroken)
 

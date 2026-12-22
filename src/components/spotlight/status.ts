@@ -37,7 +37,9 @@ export type ShortcutRegistration = 'ok' | 'failed' | 'unknown' | 'unreadable'
  *
  * - watcherStopped 为真 → stopped(监听已停止),优先于一切探活状态:
  *   应用还活着但复制不再进历史,这比探活结果更需要被看到
- * - eventsBroken 为真 → events:新复制的内容不会实时出现,用户必须知道
+ * - eventsBroken 为真 → events:四条事件通道(shown / added / watcher-stopped / removed)
+ *   任一订阅注册失败(自动重试耗尽)——新复制的内容可能不会实时出现、已清理的条目可能
+ *   留在列表里(搜索 / 筛选 / 重启后恢复)、面板呼出复位可能收不到,用户必须知道
  * - shortcut 为 'failed'(后端报告快捷键没注册成功)→ shortcut,优先于探活结果、仅次于监听已停止与事件监听失败:
  *   用户按快捷键面板不出来,这比「后端就绪」更需要被看到
  * - shortcut 为 'unreadable'(重试一次仍读不到注册状态)→ 与 'failed' 同一个优先级位置:

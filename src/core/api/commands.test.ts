@@ -290,10 +290,12 @@ describe('invoke 参数名镜像锁(Rust 命令函数入参 ↔ 前端调用点�
   })
 
   it('前端侧:每个 search_items 调用点都带 query / limit / offset / kinds;每个 list_items 调用点都带 limit / offset,且至少一处带 kinds', () => {
-    // 「回到全量列表」那处 list_items 不带 kinds 是有意的:不带 = 不过滤,所以只要求至少一处带
+    // 2026-12-22 起:三处调用(reload / loadMore / 初次加载)合并进模块级 fetchListPage,
+    // search_items / list_items 各只剩 1 个调用点;共用点恒带 kinds 键,
+    // 空筛选时 kinds 是 undefined,序列化后不带这个键 = 后端 None 不过滤(「至少一处带 kinds」仍成立)
     // 调用点个数断言写成 exact:多出 / 少掉调用点都算口径变化,必须有人为改动来过这里
     const searchSites = extractInvokeArgKeys(hookSource, 'search_items')
-    expect(searchSites.length, 'search_items 调用点个数(reload / loadMore 两处)').toBe(2)
+    expect(searchSites.length, 'search_items 调用点个数(fetchListPage 一处,reload / loadMore 共用)').toBe(1)
     for (const [i, keys] of searchSites.entries()) {
       expect(keys, `search_items 第 ${i + 1} 处调用点实参`).toEqual(
         expect.arrayContaining(['query', 'limit', 'offset', 'kinds']),
@@ -301,7 +303,7 @@ describe('invoke 参数名镜像锁(Rust 命令函数入参 ↔ 前端调用点�
     }
 
     const listSites = extractInvokeArgKeys(hookSource, 'list_items')
-    expect(listSites.length, 'list_items 调用点个数(reload / loadMore / 初次加载三处)').toBe(3)
+    expect(listSites.length, 'list_items 调用点个数(fetchListPage 一处,reload / loadMore / 初次加载共用)').toBe(1)
     for (const [i, keys] of listSites.entries()) {
       expect(keys, `list_items 第 ${i + 1} 处调用点实参`).toEqual(expect.arrayContaining(['limit', 'offset']))
     }

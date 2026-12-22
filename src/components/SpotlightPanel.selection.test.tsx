@@ -154,6 +154,46 @@ describe('SpotlightPanel 选中跟随(选中状态为条目 id)', () => {
     expect(selectedRowTitle()).toBe('第一条')
   })
 
+  // removed 不含选中行 → 选中必须保持不动(用户正在浏览的行不被别人的清理挤走),只少一行。
+  it('收到不含选中行的 removed 事件:选中仍是原来那条,列表少一行', async () => {
+    await renderLoadedPanel()
+    await settleMountDebounce()
+
+    // 加载后第 0 行已自动选中「第一条」;后端清掉的是 id=3(第三条,非选中行)
+    expect(selectedRowTitle()).toBe('第一条')
+    await fireItemsRemoved([3])
+
+    await waitFor(() => expect(document.querySelectorAll('li[data-index]')).toHaveLength(2))
+    expect(screen.queryByText('第三条', { selector: 'li span' })).not.toBeInTheDocument()
+    expect(selectedRowIndex()).toBe(0)
+    expect(selectedRowTitle()).toBe('第一条')
+  })
+
+  // 清空历史场景:removed 一次删光全部行 → 行数 0、空态出现、无选中;
+  // 之后再推一条 added → 列表非空且没有选中行,由现成的回落规则自动选中第 0 条(新条目)。
+  it('removed 一次删光全部行:行数 0、空态出现、无选中;再来一条 added 自动选中第 0 条', async () => {
+    await renderLoadedPanel()
+    await settleMountDebounce()
+    expect(selectedRowTitle()).toBe('第一条')
+
+    // 清空历史:三条全删
+    await fireItemsRemoved([1, 2, 3])
+
+    await waitFor(() => expect(document.querySelectorAll('li[data-index]')).toHaveLength(0))
+    expect(selectedRowIndex()).toBe(-1) // 空列表:没有选中行
+    expect(screen.getByText('选择一条记录')).toBeInTheDocument() // 预览区空态
+
+    // 后端推来新条目(新复制):列表非空且没有选中行 → 自动选中第 0 条
+    act(() => {
+      fakeBackend.state.listenCallback?.({
+        payload: makeItem(9, '新来条目', { lastCopiedAt: 1728800000900 }),
+      })
+    })
+    await waitFor(() => expect(document.querySelectorAll('li[data-index]')).toHaveLength(1))
+    expect(selectedRowIndex()).toBe(0)
+    expect(selectedRowTitle()).toBe('新来条目')
+  })
+
   // 列表非空而没有选中行时自动选中第 0 条:删空列表后(handleDelete 邻居为 null →
   // selectedId 回 null,空列表不触发自动选中)后端推来新条目 → 列表非空且没有选中行 →
   // 自动选中第 0 条(新条目)。

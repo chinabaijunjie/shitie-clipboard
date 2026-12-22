@@ -45,7 +45,8 @@ export const ListPageSchema = z.object({
 })
 
 /** clipboard://removed 事件 payload 的 Zod schema(校验后端事件推送,§8 边界校验)。
- *  镜像 Rust clipboard/events.rs 的 ClipboardRemovedPayload:{ ids: [整数 id,按删除顺序] }。 */
+ *  镜像 Rust clipboard/events.rs 的 ClipboardRemovedPayload:{ ids: [整数 id] }。
+ *  id 顺序不保证(清理路径按删除顺序、清空历史按库返回顺序),前端按 id 集合处理、不依赖顺序。 */
 export const ClipboardRemovedEventSchema = z.object({
   ids: z.array(z.number().int()),
 })

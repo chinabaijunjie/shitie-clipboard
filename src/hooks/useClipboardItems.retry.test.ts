@@ -4,7 +4,9 @@
  * 覆盖:
  * - 初次加载失败 → error 有值;retry() 重拉第 0 页(list_items,limit 50 / offset 0)成功
  *   → error 清空、items 等于返回的列表
- * - retry() 再失败 → error 有值、retry() 不 reject、items 保持空数组、console.error 留痕恰好一次
+ * - retry() 再失败 → error 有值、retry() 不 reject、items 保持空数组、console.error 各留痕一条
+ *   (2026-12-22 起:初次加载也走 reload,失败同样留一条「[clipboard] 加载列表失败」,
+ *   初次 + retry 共两条)
  * - 搜索模式失败后 retry():调的是 search_items 且带上原 query 与 offset 0;
  *   先 setKindFilter(['text']) 再失败时 kinds 原样带上(['text'])
  *
@@ -134,8 +136,9 @@ describe('useClipboardItems retry(加载失败后重试)', () => {
       const listCalls = callsOf('list_items')
       expect(listCalls).toHaveLength(2)
       expect(listCalls[1]?.offset).toBe(0)
-      // 留痕断言:恰好一条 console.error(初次失败走挂载 effect 的 catch,不打日志)
-      expect(errorSpy).toHaveBeenCalledTimes(1)
+      // 留痕断言:恰好两条 console.error——初次失败与 retry 失败各走一次 reload 的 catch,
+      // 都留一条「[clipboard] 加载列表失败」(初次加载复用 reload 后的口径)
+      expect(errorSpy).toHaveBeenCalledTimes(2)
     } finally {
       errorSpy.mockRestore()
     }
