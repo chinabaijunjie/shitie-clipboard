@@ -14,7 +14,6 @@ import type { ClipboardItem } from '@core/types'
 export interface PanelKeyboardDeps {
   items: ClipboardItem[]
   selectedIndex: number
-  selectedItem: ClipboardItem | null
   searchText: string
   hasMore: boolean
   searchInputRef: RefObject<HTMLInputElement>
@@ -31,7 +30,6 @@ export function usePanelKeyboard(deps: PanelKeyboardDeps): void {
   const {
     items,
     selectedIndex,
-    selectedItem,
     searchText,
     hasMore,
     searchInputRef,
@@ -44,6 +42,9 @@ export function usePanelKeyboard(deps: PanelKeyboardDeps): void {
     loadMore,
   } = deps
   useEffect(() => {
+    // 当前选中条目由下标现算(与 usePanelSelection 同式):可现算的值不从外面传,
+    // 依赖数组也能少一项,只随 items / selectedIndex 变化重挂监听
+    const selectedItem = selectedIndex >= 0 ? (items[selectedIndex] ?? null) : null
     // ↑↓ 移动选中(聚焦/非聚焦分支共用):nextIndex 算新下标 → 存对应条目的 id
     const moveSelection = (direction: -1 | 1) => {
       // loadMore 副作用移出 setState updater(updater 需纯函数,StrictMode 下会双调)
@@ -135,5 +136,5 @@ export function usePanelKeyboard(deps: PanelKeyboardDeps): void {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [items, searchText, items.length, selectedIndex, selectedItem, handleCopyBack, handleDelete, handleTogglePin, hidePanel, hasMore, loadMore])
+  }, [items, searchText, selectedIndex, handleCopyBack, handleDelete, handleTogglePin, hidePanel, hasMore, loadMore])
 }

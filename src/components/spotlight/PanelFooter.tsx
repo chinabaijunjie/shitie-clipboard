@@ -6,6 +6,9 @@
  */
 import { APP_VERSION } from '@core/constants'
 
+// 左侧六处快捷键 kbd 共用的类名(键帽小徽章样式);右侧版本号 kbd 的类名不同,不并进来
+const KBD_HINT_CLASS = 'mx-0.5 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px] text-badge-text'
+
 export function PanelFooter({ actionError }: { actionError: string | null }) {
   return (
     <div className="flex select-none items-center justify-between border-t border-divider px-3.5 py-1.5 text-[10px]">
@@ -14,16 +17,16 @@ export function PanelFooter({ actionError }: { actionError: string | null }) {
         <span className="text-destructive">{actionError}</span>
       ) : (
         <span className="text-text-tertiary">
-          <kbd className="mx-0.5 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px] text-badge-text">↑↓</kbd>
+          <kbd className={KBD_HINT_CLASS}>↑↓</kbd>
           {' '}导航{' · '}
-          <kbd className="mx-0.5 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px] text-badge-text">⏎</kbd>
-          <kbd className="mx-0.5 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px] text-badge-text">双击</kbd>
+          <kbd className={KBD_HINT_CLASS}>⏎</kbd>
+          <kbd className={KBD_HINT_CLASS}>双击</kbd>
           {' '}回填{' · '}
-          <kbd className="mx-0.5 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px] text-badge-text">⌫</kbd>
+          <kbd className={KBD_HINT_CLASS}>⌫</kbd>
           {' '}删除{' · '}
-          <kbd className="mx-0.5 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px] text-badge-text">P</kbd>
+          <kbd className={KBD_HINT_CLASS}>P</kbd>
           {' '}置顶{' · '}
-          <kbd className="mx-0.5 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px] text-badge-text">/</kbd>
+          <kbd className={KBD_HINT_CLASS}>/</kbd>
           {' '}搜索
         </span>
       )}

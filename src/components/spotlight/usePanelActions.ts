@@ -75,7 +75,7 @@ export function usePanelActions(deps: PanelActionsDeps): {
         showActionError(`已回填，但隐藏窗口失败:${toErrorMessage(e)}`)
       }
     },
-    [items, showActionError, moveToFront, searchText],
+    [items, showActionError, moveToFront, searchText, setSearchText],
   )
   // 删除选中条目(按 id 找条目;删除成功后选中「删除前紧挨在它下面的那条」)
   const handleDelete = useCallback(
@@ -104,7 +104,7 @@ export function usePanelActions(deps: PanelActionsDeps): {
         showActionError(`删除失败:${toErrorMessage(e)}`)
       }
     },
-    [items, deleteItem, showActionError],
+    [items, deleteItem, showActionError, setSelectedId],
   )
   // 切换置顶选中条目(按 id 找条目)
   const handleTogglePin = useCallback(

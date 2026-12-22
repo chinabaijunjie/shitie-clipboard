@@ -41,4 +41,13 @@ describe('PanelFooter', () => {
     expect(screen.queryByText('双击')).not.toBeInTheDocument()
     expect(screen.getByText(`v${APP_VERSION}`)).toBeInTheDocument()
   })
+
+  it('六处键帽 kbd 共用的类名逐字不变(键帽之间的间距是用户看得见的东西;守护用例必须钉字面量,引用常量则常量改了照样绿)', () => {
+    const { container } = render(<PanelFooter actionError={null} />)
+    const kbds = Array.from(container.querySelectorAll('span kbd'))
+    expect(kbds).toHaveLength(6)
+    for (const kbd of kbds) {
+      expect(kbd.className).toBe('mx-0.5 rounded-[4px] bg-badge-bg px-1 py-px text-[9.5px] text-badge-text')
+    }
+  })
 })
