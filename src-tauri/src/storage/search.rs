@@ -14,7 +14,7 @@ use std::path::Path;
 
 use crate::error::AppError;
 use crate::models::ClipboardItem;
-use crate::storage::items::{kind_where, row_to_item};
+use crate::storage::items::{kind_where, row_to_item, UTI_PLAIN_TEXT};
 
 /// CJK 统一汉字基本区范围(U+4E00 ~ U+9FFF)。
 const CJK_START: char = '\u{4E00}';
@@ -111,7 +111,8 @@ fn escape_fts_phrase(token: &str) -> String {
 /// - 空查询 → 返回空列表(调用方可用 list 替代)
 /// - 纯 ASCII 字母数字 → 拼音直搜合并(FTS BM25 全量在前 + 三路 LIKE 去重追加,内存分页,见 search_by_pinyin_all)
 /// - 单字查询 → `LIKE '%字%'` 兜底(bigram 对单字不可靠)
-/// - 多字查询 → bigram 预处理 → FTS MATCH + BM25 排序
+/// - 含混排词(汉字紧挨字母数字,见 glued_query_words)→ 整词 FTS 全量在前 + 按原文 LIKE 兜底去重追加,内存分页(见 search_by_fts_with_text_fallback)
+/// - 其余多字查询 → bigram 预处理 → FTS MATCH + BM25 排序
 ///
 /// `kinds`:可选的类型过滤,与列表 [`crate::storage::items::list`] 同一个 kind_where 口径
 /// (普通值匹配 content_kind 且要求无子类型,`subtype:xxx` 匹配 content_subtype)。
@@ -140,6 +141,14 @@ pub fn search(
             .collect::<Vec<_>>()
     } else if is_single_char_query(trimmed) {
         search_by_like(conn, trimmed, limit, offset, kinds)?
+    } else if !glued_query_words(trimmed).is_empty() {
+        // 混排词片段整词 FTS 匹配不到:全量合并后内存分页(整词 BM25 在前 + 原文兜底去重追加)
+        let words = glued_query_words(trimmed);
+        search_by_fts_with_text_fallback(conn, trimmed, &words, kinds)?
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .collect::<Vec<_>>()
     } else {
         search_by_fts(conn, trimmed, limit, offset, kinds)?
     };
@@ -172,6 +181,11 @@ pub fn count(conn: &Connection, query: &str, kinds: Option<&[String]>) -> Result
         );
         conn.query_row(&sql, rusqlite::params_from_iter(param_values.iter()), |r| r.get(0))
             .map_err(|e| AppError::internal(format!("like count 查询失败: {e}")))
+    } else if !glued_query_words(trimmed).is_empty() {
+        // 与 search 同源:整词 FTS + 原文兜底合并后取长度(total = 去重并集条数)
+        let words = glued_query_words(trimmed);
+        let total = search_by_fts_with_text_fallback(conn, trimmed, &words, kinds)?.len() as i64;
+        Ok(total)
     } else {
         let fts_query = to_fts_query(trimmed).ok_or_else(|| {
             AppError::internal(format!("查询无法转成 FTS 表达式: {trimmed:?}"))
@@ -210,6 +224,24 @@ fn kind_clause_and_params(
 /// 注意:ASCII 判据优先于单字判据(单字母 "a" 也进本分支)。
 pub fn is_ascii_alnum_query(query: &str) -> bool {
     !query.is_empty() && query.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// 查询里的「混排词」:按空白切词后,同一个词里既有汉字、又有非汉字的字母数字
+/// (如「第15条」「第3」「100个」)。
+///
+/// `bigram_cjk` 只切连续汉字段、单个汉字两边不加空格,这类词在分词列里是整词一个
+/// token,整词 FTS 匹配不到其中的片段;含混排词的查询要按原文 LIKE 兜底
+/// (见 [`search_by_fts_with_text_fallback`])。纯汉字、纯字母数字、字母数字带标点的
+/// 词都不算混排,返回顺序与查询中的词序一致。
+pub fn glued_query_words(query: &str) -> Vec<&str> {
+    query
+        .split_whitespace()
+        .filter(|word| {
+            let has_cjk = word.chars().any(is_cjk);
+            let has_non_cjk_alnum = word.chars().any(|c| c.is_alphanumeric() && !is_cjk(c));
+            has_cjk && has_non_cjk_alnum
+        })
+        .collect()
 }
 
 /// 拼音直搜(纯 ASCII 查询):返回**全部**命中(调用方负责分页切片)。
@@ -256,14 +288,77 @@ fn search_by_pinyin_all(
     let rows = stmt
         .query_map(rusqlite::params_from_iter(param_values.iter()), row_to_item)
         .map_err(|e| AppError::internal(format!("pinyin search 查询失败: {e}")))?;
+    append_dedup_by_id(&mut merged, &mut seen, rows)?;
+    Ok(merged)
+}
+
+/// 混排词查询合并(整词 FTS 全量在前 + 按原文 LIKE 兜底):返回**全部**命中,调用方负责分页。
+///
+/// - 整词 FTS 段保持 BM25 排序(与 [`search_by_pinyin_all`] 同构)
+/// - 兜底段查原文(`clipboard_formats` 里 `public.utf8-plain-text` 的 `data_blob`),
+///   不查分词列 `search_text`:汉字紧挨字母数字的片段在分词列里被切开
+///   (正文「示例第15讲」的 search_text 是" 示例 例第 15讲 ",`LIKE '%第15%'` 查不到),
+///   按原文才查得到
+/// - 每个混排词一条 SQL,按 id 去重后追加,置顶优先、最近复制靠前
+/// - LIKE 的 `%` / `_` 不转义(与现有三处 LIKE 同口径)
+///
+/// `kinds`:类型过滤,与 [`search`] 同一个口径(两段合并都套);None 或空 = 不过滤。
+fn search_by_fts_with_text_fallback(
+    conn: &Connection,
+    query: &str,
+    words: &[&str],
+    kinds: Option<&[String]>,
+) -> Result<Vec<ClipboardItem>, AppError> {
+    // 1. 整词 FTS 命中(全量,BM25 排序;同一筛选口径)
+    let mut merged = search_by_fts(conn, query, i64::MAX, 0, kinds)?;
+    let mut seen: std::collections::HashSet<i64> = merged.iter().map(|i| i.id).collect();
+
+    // 2. 每个混排词按原文 LIKE 兜底(去重后追加;同一筛选口径)
+    for word in words {
+        let pattern = format!("%{word}%");
+        let (kind_clause, param_values) = kind_clause_and_params(
+            &[
+                rusqlite::types::Value::from(UTI_PLAIN_TEXT.to_string()),
+                rusqlite::types::Value::from(pattern),
+            ],
+            kinds,
+            "i.",
+        );
+        let sql = format!(
+            "SELECT i.id, i.first_copied_at, i.last_copied_at, i.copy_count, i.title, i.content_kind, i.content_subtype, i.pinned, i.pinned_at \
+             FROM clipboard_items i \
+             WHERE EXISTS (SELECT 1 FROM clipboard_formats f \
+                           WHERE f.item_id = i.id AND f.uti = ? AND CAST(f.data_blob AS TEXT) LIKE ?) \
+               AND ({kind_clause}) \
+             ORDER BY i.pinned DESC, i.pinned_at DESC, i.last_copied_at DESC, i.id DESC"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| AppError::internal(format!("prepare 原文兜底搜索失败: {e}")))?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(param_values.iter()), row_to_item)
+            .map_err(|e| AppError::internal(format!("原文兜底搜索查询失败: {e}")))?;
+        append_dedup_by_id(&mut merged, &mut seen, rows)?;
+    }
+    Ok(merged)
+}
+
+/// 把映射后的命中行按 id 去重追加进合并结果(已见过的 id 跳过)。
+///
+/// 拼音直搜与混排词原文兜底两条合并路径共用:后面的路段只补前面没出现过的条目,
+/// 同一条目在一次搜索里至多返回一次。
+fn append_dedup_by_id(
+    merged: &mut Vec<ClipboardItem>,
+    seen: &mut std::collections::HashSet<i64>,
+    rows: impl Iterator<Item = rusqlite::Result<ClipboardItem>>,
+) -> Result<(), AppError> {
     for row in rows {
-        let item = row.map_err(|e| AppError::internal(format!("读 pinyin 命中行失败: {e}")))?;
-        if !seen.contains(&item.id) {
-            seen.insert(item.id);
+        let item = row.map_err(|e| AppError::internal(format!("读搜索命中行失败: {e}")))?;
+        if seen.insert(item.id) {
             merged.push(item);
         }
     }
-    Ok(merged)
+    Ok(())
 }
 
 /// FTS + BM25 搜索(多字查询)。
@@ -350,337 +445,5 @@ fn collect_items(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use rusqlite::params;
-    use crate::storage::init_db_in_memory;
-    use crate::storage::items;
-
-    /// 测试用图片目录(搜索测试不实际写图,只是 fill_image_fields 的签名要求传;每次调用一个新目录,离开作用域自动删)。
-    fn test_images_dir() -> crate::test_support::TestDir {
-        crate::test_support::TestDir::new("clipboard-search-test")
-    }
-
-    /// 准备带 search_text + FTS 的测试 DB,并插入若干条目。
-    fn setup_with_data() -> Connection {
-        let conn = init_db_in_memory().expect("init 失败");
-
-        // 直接插 items(带 search_text)+ 触发器自动索引 FTS
-        let insert = |conn: &Connection, text: &str, ts: i64| {
-            let st = bigram_cjk(text);
-            conn.execute(
-                "INSERT INTO clipboard_items (first_copied_at, last_copied_at, title, search_text) \
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![ts, ts, text, &st],
-            )
-            .unwrap();
-        };
-        insert(&conn, "你好世界", 1000);
-        insert(&conn, "今天天气不错", 2000);
-        insert(&conn, "hello world", 3000);
-        insert(&conn, "rust async await", 4000);
-        insert(&conn, "https://github.com/tauri", 5000);
-        insert(&conn, "function add(a, b) {}", 6000);
-        conn
-    }
-
-    #[test]
-    fn bigram_cjk_pure_chinese() {
-        assert_eq!(bigram_cjk("你好世界"), " 你好 好世 世界 ");
-    }
-
-    #[test]
-    fn bigram_cjk_single_char_kept() {
-        assert_eq!(bigram_cjk("你"), "你");
-    }
-
-    #[test]
-    fn bigram_cjk_mixed() {
-        assert_eq!(bigram_cjk("hello 世界"), "hello  世界 ");
-    }
-
-    #[test]
-    fn bigram_cjk_pure_ascii_unchanged() {
-        assert_eq!(bigram_cjk("fn main() {}"), "fn main() {}");
-    }
-
-    #[test]
-    fn to_fts_query_chinese_bigram() {
-        assert_eq!(to_fts_query("你好世").unwrap(), "\"你好\" OR \"好世\"");
-    }
-
-    #[test]
-    fn to_fts_query_english() {
-        assert_eq!(to_fts_query("rust async").unwrap(), "\"rust\" OR \"async\"");
-    }
-
-    #[test]
-    fn to_fts_query_empty_returns_none() {
-        assert!(to_fts_query("").is_none());
-        assert!(to_fts_query("   ").is_none());
-    }
-
-    #[test]
-    fn to_fts_query_escapes_double_quote() {
-        // 含双引号的 token 需转义为 "",否则拼成非法 MATCH 表达式触发 FTS5 语法错误
-        assert_eq!(to_fts_query("a\"b").unwrap(), "\"a\"\"b\"");
-    }
-
-    #[test]
-    fn is_single_char_query_detects() {
-        assert!(is_single_char_query("你"));
-        assert!(is_single_char_query("a"));
-        assert!(!is_single_char_query("你好"));
-        assert!(!is_single_char_query(""));
-    }
-
-    #[test]
-    fn search_empty_query_returns_empty() {
-        let conn = setup_with_data();
-        let r = search(&conn, "", 50, 0, &test_images_dir(), None).unwrap();
-        assert!(r.is_empty());
-    }
-
-    #[test]
-    fn search_chinese_bigram_recall() {
-        let conn = setup_with_data();
-        // 搜「你好」→ 命中「你好世界」
-        let r = search(&conn, "你好", 50, 0, &test_images_dir(), None).unwrap();
-        assert_eq!(r.len(), 1);
-        assert_eq!(r[0].title, "你好世界");
-    }
-
-    #[test]
-    fn search_chinese_partial_recall() {
-        let conn = setup_with_data();
-        // 搜「你好世」→ MATCH "你好" OR "好世" → 命中「你好世界」
-        let r = search(&conn, "你好世", 50, 0, &test_images_dir(), None).unwrap();
-        assert_eq!(r.len(), 1);
-        assert_eq!(r[0].title, "你好世界");
-    }
-
-    #[test]
-    fn search_english_token() {
-        let conn = setup_with_data();
-        let r = search(&conn, "async", 50, 0, &test_images_dir(), None).unwrap();
-        assert_eq!(r.len(), 1);
-        assert_eq!(r[0].title, "rust async await");
-    }
-
-    #[test]
-    fn search_code_url() {
-        let conn = setup_with_data();
-        let r = search(&conn, "github", 50, 0, &test_images_dir(), None).unwrap();
-        assert_eq!(r.len(), 1);
-        assert!(r[0].title.contains("github"));
-    }
-
-    #[test]
-    fn search_single_char_like_fallback() {
-        let conn = setup_with_data();
-        // 搜「你」(单字)→ LIKE 兜底,命中含「你」的
-        let r = search(&conn, "你", 50, 0, &test_images_dir(), None).unwrap();
-        assert_eq!(r.len(), 1);
-        assert_eq!(r[0].title, "你好世界");
-    }
-
-    #[test]
-    fn search_bm25_ranking() {
-        // 词频高的排前
-        let conn = init_db_in_memory().expect("init 失败");
-        crate::storage::migration::migrate(&conn, Path::new("")).expect("migrate 失败");
-        let st = bigram_cjk("rust rust rust");
-        conn.execute(
-            "INSERT INTO clipboard_items (first_copied_at, last_copied_at, title, search_text) VALUES (1,1,'rust x3', ?1)",
-            params![&st],
-        )
-        .unwrap();
-        let st = bigram_cjk("rust once");
-        conn.execute(
-            "INSERT INTO clipboard_items (first_copied_at, last_copied_at, title, search_text) VALUES (2,2,'rust x1', ?1)",
-            params![&st],
-        )
-        .unwrap();
-
-        let r = search(&conn, "rust", 50, 0, &test_images_dir(), None).unwrap();
-        assert_eq!(r[0].title, "rust x3", "词频高的应排前(BM25)");
-        assert_eq!(r[1].title, "rust x1");
-    }
-
-    // ============================================================
-    // 拼音直搜(纯 ASCII 查询三路 LIKE + FTS 合并)
-    // ============================================================
-
-    /// 构造带拼音列的数据:中文条目(可以)+ 英文条目(hello)
-    fn setup_pinyin_data() -> Connection {
-        let conn = init_db_in_memory().expect("init 失败");
-        let dir = test_images_dir();
-        // 走正式 insert 路径(拼音列由 compute_pinyin 计算)
-        items::insert_or_update(&conn, "可以复制", &dir).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        items::insert_or_update(&conn, "hello world", &dir).unwrap();
-        conn
-    }
-
-    #[test]
-    fn pinyin_search_full_pinyin() {
-        let conn = setup_pinyin_data();
-        let r = search(&conn, "keyi", 50, 0, &test_images_dir(), None).unwrap();
-        assert_eq!(r.len(), 1, "全拼 keyi 应命中「可以复制」");
-        assert_eq!(r[0].title, "可以复制");
-    }
-
-    #[test]
-    fn pinyin_search_initials() {
-        let conn = setup_pinyin_data();
-        let r = search(&conn, "ky", 50, 0, &test_images_dir(), None).unwrap();
-        assert_eq!(r.len(), 1, "首母 ky 应命中「可以复制」");
-        assert_eq!(r[0].title, "可以复制");
-    }
-
-    #[test]
-    fn pinyin_search_case_insensitive() {
-        let conn = setup_pinyin_data();
-        let r = search(&conn, "KEYI", 50, 0, &test_images_dir(), None).unwrap();
-        assert_eq!(r.len(), 1, "LIKE 大小写不敏感,KEYI 应命中");
-    }
-
-    #[test]
-    fn pinyin_search_english_content_not_regressed() {
-        let conn = setup_pinyin_data();
-        let r = search(&conn, "hello", 50, 0, &test_images_dir(), None).unwrap();
-        assert_eq!(r.len(), 1, "英文内容搜索不回归");
-        assert_eq!(r[0].title, "hello world");
-    }
-
-    #[test]
-    fn pinyin_search_count_matches_results() {
-        let conn = setup_pinyin_data();
-        let r = search(&conn, "keyi", 50, 0, &test_images_dir(), None).unwrap();
-        let total = count(&conn, "keyi", None).unwrap();
-        assert_eq!(total, 1);
-        assert_eq!(r.len() as i64, total);
-    }
-
-    #[test]
-    fn pinyin_search_no_match_empty() {
-        let conn = setup_pinyin_data();
-        let r = search(&conn, "zzzz", 50, 0, &test_images_dir(), None).unwrap();
-        assert!(r.is_empty());
-        assert_eq!(count(&conn, "zzzz", None).unwrap(), 0);
-    }
-
-    // ============================================================
-    // 搜索 + 类型筛选(kinds)——与列表 list/count 同一个 kind_where 口径
-    // ============================================================
-
-    /// 构造四条不同类型的条目(直接 INSERT,类型/子类型精确控制;FTS 由触发器自动索引):
-    /// 1. 报告文字    text / NULL      ts=1000  pinyin_full="baogao wenzi"
-    /// 2. 报告图片    image / NULL     ts=2000  pinyin_full="baogao tupian"
-    /// 3. 报告链接    text / link      ts=3000  pinyin_full="baogao lianjie"
-    /// 4. hello world text / NULL      ts=4000(拼音列留空,不影响断言)
-    fn setup_kind_data() -> Connection {
-        let conn = init_db_in_memory().expect("init 失败");
-        let rows: [(&str, &str, Option<&str>, &str, &str); 4] = [
-            ("报告文字", "text", None, "baogao wenzi", "bgwz"),
-            ("报告图片", "image", None, "baogao tupian", "bgtp"),
-            ("报告链接", "text", Some("link"), "baogao lianjie", "bglj"),
-            ("hello world", "text", None, "", ""),
-        ];
-        for (i, (title, kind, subtype, py_full, py_init)) in rows.iter().enumerate() {
-            let st = bigram_cjk(title);
-            let ts = ((i as i64) + 1) * 1000;
-            conn.execute(
-                "INSERT INTO clipboard_items \
-                 (first_copied_at, last_copied_at, title, search_text, content_kind, content_subtype, pinyin_full, pinyin_initials) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![ts, ts, title, &st, kind, subtype, py_full, py_init],
-            )
-            .unwrap();
-        }
-        conn
-    }
-
-    #[test]
-    fn search_fts_with_kind_filter_image_only() {
-        let conn = setup_kind_data();
-        let kinds = Some(&["image".to_string()][..]);
-        // 「报告」多字 → FTS 路径;image 筛选 → 只剩「报告图片」
-        let r = search(&conn, "报告", 50, 0, &test_images_dir(), kinds).unwrap();
-        assert_eq!(r.len(), 1, "FTS + image 筛选应只命中 1 条,实际: {}", r.len());
-        assert_eq!(r[0].title, "报告图片");
-        // 计数与结果一致(同一 kinds 口径)
-        assert_eq!(count(&conn, "报告", kinds).unwrap(), r.len() as i64);
-        assert_eq!(count(&conn, "报告", kinds).unwrap(), 1);
-    }
-
-    #[test]
-    fn search_fts_with_kind_filter_text_excludes_subtype() {
-        let conn = setup_kind_data();
-        let kinds = Some(&["text".to_string()][..]);
-        // 普通值筛选要求子类型为 NULL:「报告链接」(link)不算普通文字(既有口径)
-        let r = search(&conn, "报告", 50, 0, &test_images_dir(), kinds).unwrap();
-        assert_eq!(r.len(), 1, "FTS + text 筛选应排除 link 子类型,只命中 1 条");
-        assert_eq!(r[0].title, "报告文字");
-        assert_eq!(count(&conn, "报告", kinds).unwrap(), r.len() as i64);
-    }
-
-    #[test]
-    fn search_fts_with_subtype_filter_link_only() {
-        let conn = setup_kind_data();
-        let kinds = Some(&["subtype:link".to_string()][..]);
-        let r = search(&conn, "报告", 50, 0, &test_images_dir(), kinds).unwrap();
-        assert_eq!(r.len(), 1, "FTS + subtype:link 筛选应只命中 1 条");
-        assert_eq!(r[0].title, "报告链接");
-        assert_eq!(count(&conn, "报告", kinds).unwrap(), 1);
-    }
-
-    #[test]
-    fn search_like_with_kind_filter() {
-        let conn = setup_kind_data();
-        let kinds = Some(&["image".to_string()][..]);
-        // 单字「报」→ LIKE 兜底路径 + image 筛选
-        let r = search(&conn, "报", 50, 0, &test_images_dir(), kinds).unwrap();
-        assert_eq!(r.len(), 1, "LIKE + image 筛选应只命中 1 条,实际: {}", r.len());
-        assert_eq!(r[0].title, "报告图片");
-        assert_eq!(count(&conn, "报", kinds).unwrap(), r.len() as i64);
-        assert_eq!(count(&conn, "报", kinds).unwrap(), 1);
-    }
-
-    #[test]
-    fn search_pinyin_with_kind_filter() {
-        let conn = setup_kind_data();
-        let kinds = Some(&["image".to_string()][..]);
-        // 纯 ASCII「baogao」→ 拼音直搜合并路径 + image 筛选
-        let r = search(&conn, "baogao", 50, 0, &test_images_dir(), kinds).unwrap();
-        assert_eq!(r.len(), 1, "拼音 + image 筛选应只命中 1 条,实际: {}", r.len());
-        assert_eq!(r[0].title, "报告图片");
-        assert_eq!(count(&conn, "baogao", kinds).unwrap(), r.len() as i64);
-        assert_eq!(count(&conn, "baogao", kinds).unwrap(), 1);
-        // 不带筛选时同一查询命中 3 条(三份「报告」)——证明筛选确实生效
-        let unfiltered = search(&conn, "baogao", 50, 0, &test_images_dir(), None).unwrap();
-        assert_eq!(unfiltered.len(), 3, "不带筛选应命中 3 条,实际: {}", unfiltered.len());
-        assert_eq!(count(&conn, "baogao", None).unwrap(), 3);
-    }
-
-    #[test]
-    fn search_pinyin_with_filter_pagination_covers_all_without_overlap() {
-        let conn = setup_kind_data();
-        let kinds = Some(&["subtype:link".to_string(), "image".to_string()][..]);
-        // 筛选后命中 2 条(报告链接 + 报告图片),按 limit 1 翻两页
-        let page0 = search(&conn, "baogao", 1, 0, &test_images_dir(), kinds).unwrap();
-        let page1 = search(&conn, "baogao", 1, 1, &test_images_dir(), kinds).unwrap();
-        assert_eq!(page0.len(), 1, "第 1 页应恰好 1 条");
-        assert_eq!(page1.len(), 1, "第 2 页应恰好 1 条");
-        assert_ne!(page0[0].id, page1[0].id, "两页 id 不应重复");
-        // 一次拿全(limit 50)应恰好 2 条,且与两页并集一致
-        let full = search(&conn, "baogao", 50, 0, &test_images_dir(), kinds).unwrap();
-        assert_eq!(full.len(), 2, "limit 50 应一次拿全 2 条");
-        let mut page_ids: Vec<i64> = page0.iter().chain(&page1).map(|i| i.id).collect();
-        let mut full_ids: Vec<i64> = full.iter().map(|i| i.id).collect();
-        page_ids.sort_unstable();
-        full_ids.sort_unstable();
-        assert_eq!(page_ids, full_ids, "两页并起来应等于一次拿全的 id 集合");
-        assert_eq!(count(&conn, "baogao", kinds).unwrap(), 2);
-    }
-}
+#[path = "search_tests.rs"]
+mod tests;

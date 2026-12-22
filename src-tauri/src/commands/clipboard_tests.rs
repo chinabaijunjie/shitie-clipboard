@@ -728,6 +728,28 @@ fn test_images_dir() -> crate::test_support::TestDir {
         );
     }
 
+    #[test]
+    fn search_page_glued_fragment_pages_and_total_consistent() {
+        let conn = init_db_in_memory().unwrap();
+        // 三条正文都含「第1」,其中一条含「示例」;走正式多格式写入路径(search_text/FTS 齐全)
+        for t in ["第1条 甲", "第1条 乙 示例", "第1条 丙"] {
+            insert_with_formats(&conn, &[(uti::UTI_PLAIN_TEXT, t.as_bytes())], ContentKind::Text, t);
+        }
+        let dir = test_images_dir();
+        let page0 = search_page_with_conn(&conn, "示例 第1", 2, 0, &dir, None).unwrap();
+        assert_eq!(page0.total, 3, "total 应为 3 条,实际: {}", page0.total);
+        assert_eq!(page0.items.len(), 2, "第 1 页应恰好 2 条,实际: {}", page0.items.len());
+        let page1 = search_page_with_conn(&conn, "示例 第1", 2, 2, &dir, None).unwrap();
+        assert_eq!(page1.items.len(), 1, "第 2 页应恰好 1 条,实际: {}", page1.items.len());
+        // 两页不重叠、并集等于一次取全(各页长度 2+1=3 且 id 互异,集合相等即不重叠)
+        let full = search_page_with_conn(&conn, "示例 第1", 100, 0, &dir, None).unwrap();
+        let mut page_ids: Vec<i64> = page0.items.iter().chain(&page1.items).map(|i| i.id).collect();
+        let mut full_ids: Vec<i64> = full.items.iter().map(|i| i.id).collect();
+        page_ids.sort_unstable();
+        full_ids.sort_unstable();
+        assert_eq!(page_ids, full_ids, "两页 id 不重叠且并集等于一次取全");
+    }
+
     /// 回填准备专项测试(正文缺失一律跳过 + ITEM_CONTENT_UNAVAILABLE),
     /// 用例本体在 clipboard_copyback_tests.rs;挂成子模块以复用上面的私有助手。
     #[path = "clipboard_copyback_tests.rs"]
