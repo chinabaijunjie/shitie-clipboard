@@ -19,7 +19,7 @@ type View = 'main' | 'settings'
 
 function App() {
   const [view, setView] = useState<View>('main')
-  const { settings, loading, error, update } = useSettings()
+  const { settings, loading, error, update, reload: reloadSettings } = useSettings()
 
   // settings 加载后 / 用户切换主题时 → 同步 DOM class + localStorage 缓存。
   // 启动时 main.tsx 已用 localStorage 缓存做了首帧防闪;
@@ -61,12 +61,22 @@ function App() {
           <span className="text-xs text-destructive">
             设置加载失败:{error ?? '未知错误'}
           </span>
-          <button
-            onClick={() => setView('main')}
-            className="rounded px-3 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-          >
-            ← 返回
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              data-testid="settings-retry"
+              onClick={() => void reloadSettings()}
+              className="rounded px-3 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              重试
+            </button>
+            <button
+              onClick={() => setView('main')}
+              className="rounded px-3 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              ← 返回
+            </button>
+          </div>
         </div>
       )
     }

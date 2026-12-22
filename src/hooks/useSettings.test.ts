@@ -13,6 +13,8 @@
  * - update 失败(其它错误码)→ 错误原样抛出,settings 保持旧值
  * - update 失败(SETTINGS_CLEANUP_FAILED)→ 错误照常抛出,但 settings
  *   已更新为提交的新设置(后端已存上)
+ * - 首次加载失败后 reload() 成功 → settings 到位、error 清空、loading 收尾
+ * - reload() 再失败 → error 置位、不向上抛
  *
  * mock 写法照 SpotlightPanel.status.test.tsx 开头:保留 @core/api 的真实导出
  * (InvokeError / InvokeErrorCode 要参与 instanceof 判断,必须是真的),只替换 call。
@@ -161,5 +163,48 @@ describe('useSettings', () => {
     expect(err.message).toBe('设置已保存，但按新上限清理失败：boom')
     // 但后端已存上新设置,状态要跟上——否则下次保存别的项会把上限改回去
     expect(result.current.settings).toEqual(newSettings)
+  })
+
+  it('reload_success_after_initial_failure_sets_settings_clears_error', async () => {
+    // 首次加载(mount effect)失败
+    settingsMock.handlers['get_settings'] = () => {
+      throw new InvokeError('BACKEND_ERROR', '后端还没就绪')
+    }
+    const { result } = renderHook(() => useSettings())
+    await flushAsync()
+    expect(result.current.loading).toBe(false)
+    expect(result.current.error).toBe('后端还没就绪')
+    expect(result.current.settings).toBeNull()
+
+    // reload() 重试成功:settings 到位、error 清空、loading 收尾
+    settingsMock.handlers['get_settings'] = () => makeSettings()
+    await act(async () => {
+      await result.current.reload()
+    })
+
+    expect(result.current.settings).toEqual(makeSettings())
+    expect(result.current.error).toBeNull()
+    expect(result.current.loading).toBe(false)
+  })
+
+  it('reload_failure_again_sets_error_and_does_not_throw', async () => {
+    settingsMock.handlers['get_settings'] = () => {
+      throw new InvokeError('BACKEND_ERROR', '第一次失败')
+    }
+    const { result } = renderHook(() => useSettings())
+    await flushAsync()
+    expect(result.current.error).toBe('第一次失败')
+
+    // 重试仍失败:error 置为最新原因,promise 正常 resolve(不向上抛)
+    settingsMock.handlers['get_settings'] = () => {
+      throw new InvokeError('BACKEND_ERROR', '第二次还是失败')
+    }
+    await act(async () => {
+      await expect(result.current.reload()).resolves.toBeUndefined()
+    })
+
+    expect(result.current.error).toBe('第二次还是失败')
+    expect(result.current.loading).toBe(false)
+    expect(result.current.settings).toBeNull()
   })
 })

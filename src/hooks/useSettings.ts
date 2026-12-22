@@ -19,6 +19,8 @@ export interface UseSettingsResult {
   settings: Settings | null
   loading: boolean
   error: string | null
+  /** 加载失败后的重试入口:置 loading、清 error 后重新读;失败置 error、不向上抛 */
+  reload: () => Promise<void>
   /** 更新设置(完整替换)。失败抛错给调用方处理。SETTINGS_CLEANUP_FAILED 时设置已存上,状态照样更新,再抛错。 */
   update: (newSettings: Settings) => Promise<void>
 }
@@ -28,33 +30,27 @@ export function useSettings(): UseSettingsResult {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  // 初次加载
-  useEffect(() => {
-    let cancelled = false
-
-    const load = async () => {
-      try {
-        const raw = await call<unknown>('get_settings')
-        // §8 边界校验:后端响应进入即用 Zod 校验
-        const parsed = SettingsSchema.parse(raw)
-        if (!cancelled) {
-          setSettings(parsed)
-          setLoading(false)
-        }
-      } catch (e) {
-        if (!cancelled) {
-          setError(toErrorMessage(e))
-          setLoading(false)
-        }
-      }
-    }
-
-    void load()
-
-    return () => {
-      cancelled = true
+  // 初次加载与重试共用同一个入口。不带卸载取消守卫(照 useStorageStats.refresh 同样写法;
+  // React 18 对卸载后的 setState 不再告警,晚到的结果只是被下一次 reload 覆盖)。
+  const reload = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const raw = await call<unknown>('get_settings')
+      // §8 边界校验:后端响应进入即用 Zod 校验
+      const parsed = SettingsSchema.parse(raw)
+      setSettings(parsed)
+      setLoading(false)
+    } catch (e) {
+      setError(toErrorMessage(e))
+      setLoading(false)
     }
   }, [])
+
+  // 初次加载
+  useEffect(() => {
+    void reload()
+  }, [reload])
 
   const update = useCallback(async (newSettings: Settings) => {
     try {
@@ -71,5 +67,5 @@ export function useSettings(): UseSettingsResult {
     }
   }, [])
 
-  return { settings, loading, error, update }
+  return { settings, loading, error, reload, update }
 }
