@@ -1,6 +1,6 @@
 //! items 置顶:切换置顶状态与置顶计数。
 
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 
 use crate::error::AppError;
 
@@ -21,8 +21,6 @@ pub fn count_pinned(conn: &Connection) -> Result<i64, AppError> {
 /// 返回切换后的新状态(true=已置顶)。
 /// 不存在 id 返回 NotFound。
 pub fn toggle_pin(conn: &Connection, id: i64) -> Result<bool, AppError> {
-    use rusqlite::params;
-
     // 查当前状态(同时验证 id 存在)
     let current: i64 = conn
         .query_row(

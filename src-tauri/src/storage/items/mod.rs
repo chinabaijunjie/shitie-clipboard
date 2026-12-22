@@ -13,9 +13,10 @@
 //! 按主题分成子模块:write(写入)/ query(查询)/ delete(删除)/ pin(置顶)/ stats(统计)。
 //! 对外路径仍是 `crate::storage::items::…`(下方统一重导出)。
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 /// 当前 unix epoch 毫秒。
 pub(crate) fn now_epoch_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
