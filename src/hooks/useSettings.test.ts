@@ -15,6 +15,8 @@
  *   已更新为提交的新设置(后端已存上)
  * - 首次加载失败后 reload() 成功 → settings 到位、error 清空、loading 收尾
  * - reload() 再失败 → error 置位、不向上抛
+ * - 首次加载失败后 reload():请求在途时 loading 已置位、error 已清;落定后 settings 就位
+ *   (reload 失败留痕 console.error 在这些用例里用 errorSpy 静音,finally 里还原)
  *
  * mock 写法照 SpotlightPanel.status.test.tsx 开头:保留 @core/api 的真实导出
  * (InvokeError / InvokeErrorCode 要参与 instanceof 判断,必须是真的),只替换 call。
@@ -166,45 +168,97 @@ describe('useSettings', () => {
   })
 
   it('reload_success_after_initial_failure_sets_settings_clears_error', async () => {
-    // 首次加载(mount effect)失败
-    settingsMock.handlers['get_settings'] = () => {
-      throw new InvokeError('BACKEND_ERROR', '后端还没就绪')
+    // reload 失败时 hook 会 console.error 留痕(口径同 useStorageStats.refresh),测试里静音
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      // 首次加载(mount effect)失败
+      settingsMock.handlers['get_settings'] = () => {
+        throw new InvokeError('BACKEND_ERROR', '后端还没就绪')
+      }
+      const { result } = renderHook(() => useSettings())
+      await flushAsync()
+      expect(result.current.loading).toBe(false)
+      expect(result.current.error).toBe('后端还没就绪')
+      expect(result.current.settings).toBeNull()
+
+      // reload() 重试成功:settings 到位、error 清空、loading 收尾
+      settingsMock.handlers['get_settings'] = () => makeSettings()
+      await act(async () => {
+        await result.current.reload()
+      })
+
+      expect(result.current.settings).toEqual(makeSettings())
+      expect(result.current.error).toBeNull()
+      expect(result.current.loading).toBe(false)
+    } finally {
+      errorSpy.mockRestore()
     }
-    const { result } = renderHook(() => useSettings())
-    await flushAsync()
-    expect(result.current.loading).toBe(false)
-    expect(result.current.error).toBe('后端还没就绪')
-    expect(result.current.settings).toBeNull()
-
-    // reload() 重试成功:settings 到位、error 清空、loading 收尾
-    settingsMock.handlers['get_settings'] = () => makeSettings()
-    await act(async () => {
-      await result.current.reload()
-    })
-
-    expect(result.current.settings).toEqual(makeSettings())
-    expect(result.current.error).toBeNull()
-    expect(result.current.loading).toBe(false)
   })
 
   it('reload_failure_again_sets_error_and_does_not_throw', async () => {
-    settingsMock.handlers['get_settings'] = () => {
-      throw new InvokeError('BACKEND_ERROR', '第一次失败')
-    }
-    const { result } = renderHook(() => useSettings())
-    await flushAsync()
-    expect(result.current.error).toBe('第一次失败')
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      settingsMock.handlers['get_settings'] = () => {
+        throw new InvokeError('BACKEND_ERROR', '第一次失败')
+      }
+      const { result } = renderHook(() => useSettings())
+      await flushAsync()
+      expect(result.current.error).toBe('第一次失败')
 
-    // 重试仍失败:error 置为最新原因,promise 正常 resolve(不向上抛)
-    settingsMock.handlers['get_settings'] = () => {
-      throw new InvokeError('BACKEND_ERROR', '第二次还是失败')
-    }
-    await act(async () => {
-      await expect(result.current.reload()).resolves.toBeUndefined()
-    })
+      // 重试仍失败:error 置为最新原因,promise 正常 resolve(不向上抛)
+      settingsMock.handlers['get_settings'] = () => {
+        throw new InvokeError('BACKEND_ERROR', '第二次还是失败')
+      }
+      await act(async () => {
+        await expect(result.current.reload()).resolves.toBeUndefined()
+      })
 
-    expect(result.current.error).toBe('第二次还是失败')
-    expect(result.current.loading).toBe(false)
-    expect(result.current.settings).toBeNull()
+      expect(result.current.error).toBe('第二次还是失败')
+      expect(result.current.loading).toBe(false)
+      expect(result.current.settings).toBeNull()
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('reload_in_flight_shows_loading_and_clears_error_until_resolve', async () => {
+    // 首次加载失败 + reload 留痕都走 console.error,静音(照 useStorageStats.test 的 errorSpy 写法)
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      let phase: 'first' | 'second' = 'first'
+      let resolveRetry!: (value: Settings) => void
+      settingsMock.handlers['get_settings'] = () => {
+        if (phase === 'first') throw new InvokeError('BACKEND_ERROR', '后端还没就绪')
+        // 重试请求悬着不落定,钉住「在途」状态(写法照 useStorageStats.test 的 retry 在途用例)
+        return new Promise<Settings>((resolve) => {
+          resolveRetry = resolve
+        })
+      }
+      const { result } = renderHook(() => useSettings())
+      await flushAsync()
+      expect(result.current.loading).toBe(false)
+      expect(result.current.error).toBe('后端还没就绪')
+
+      phase = 'second'
+      let reloadPromise!: Promise<void>
+      act(() => {
+        reloadPromise = result.current.reload()
+      })
+      // 请求在途:loading 已置位(「加载设置中…」那一屏),旧 error 已清(不残留上一次的失败原因)
+      expect(result.current.loading).toBe(true)
+      expect(result.current.error).toBeNull()
+
+      resolveRetry(makeSettings())
+      await act(async () => {
+        await reloadPromise
+      })
+      expect(result.current.settings).toEqual(makeSettings())
+      expect(result.current.loading).toBe(false)
+      expect(result.current.error).toBeNull()
+      // console.error 留痕照旧保留(只对失败那次;首次加载失败触发)
+      expect(errorSpy).toHaveBeenCalled()
+    } finally {
+      errorSpy.mockRestore()
+    }
   })
 })

@@ -30,8 +30,9 @@ export function useSettings(): UseSettingsResult {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  // 初次加载与重试共用同一个入口。不带卸载取消守卫(照 useStorageStats.refresh 同样写法;
-  // React 18 对卸载后的 setState 不再告警,晚到的结果只是被下一次 reload 覆盖)。
+  // 初次加载与重试共用同一个入口。不带卸载取消守卫,也没有「最新请求获胜」的时序守卫
+  // (照 useStorageStats.refresh 的写法):卸载后的 setState 在 React 18 是无害空操作;
+  // 并发 reload 在界面上到不了——重试按钮只在「非加载中」的错误分支里,而这里第一步就置 loading。
   const reload = useCallback(async () => {
     setLoading(true)
     setError(null)
@@ -42,6 +43,8 @@ export function useSettings(): UseSettingsResult {
       setSettings(parsed)
       setLoading(false)
     } catch (e) {
+      // 留痕:带 InvokeError 的 code 与堆栈,方便排查(口径同 useStorageStats.refresh)
+      console.error('[settings] 读取设置失败:', e)
       setError(toErrorMessage(e))
       setLoading(false)
     }

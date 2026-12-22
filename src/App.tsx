@@ -71,6 +71,7 @@ function App() {
               重试
             </button>
             <button
+              type="button"
               onClick={() => setView('main')}
               className="rounded px-3 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
             >

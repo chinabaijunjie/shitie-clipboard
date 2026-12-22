@@ -68,38 +68,51 @@ describe('App 设置加载失败屏的重试', () => {
   })
 
   it('a. 首次失败后点重试成功:错误屏消失、进入设置面板,get_settings 恰好 2 次', async () => {
-    const user = userEvent.setup()
-    // 首批(挂载即加载)拒绝,次批(点重试)成功
-    callMock.mockRejectedValueOnce(new Error('数据库还没就绪')).mockResolvedValue(baseSettings)
+    // 首次加载失败走 useSettings 的 console.error 留痕,测试里静音(照 useSettings.test.ts 的 errorSpy 写法)
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const user = userEvent.setup()
+      // 首批(挂载即加载)拒绝,次批(点重试)成功
+      callMock.mockRejectedValueOnce(new Error('数据库还没就绪')).mockResolvedValue(baseSettings)
 
-    render(<App />)
+      render(<App />)
 
-    // 点开设置 → 首次加载已失败 → 错误屏:失败文案 + 重试按钮
-    await user.click(screen.getByTestId('open-settings'))
-    await waitFor(() => expect(screen.getByText(/设置加载失败:/)).toBeInTheDocument())
-    expect(screen.getByTestId('settings-retry')).toBeInTheDocument()
+      // 点开设置 → 首次加载已失败 → 错误屏:失败文案 + 重试按钮
+      await user.click(screen.getByTestId('open-settings'))
+      await waitFor(() => expect(screen.getByText(/设置加载失败:/)).toBeInTheDocument())
+      expect(screen.getByTestId('settings-retry')).toBeInTheDocument()
 
-    // 点重试 → 第二次成功 → 设置面板出现,错误文案消失
-    await user.click(screen.getByTestId('settings-retry'))
-    await waitFor(() => expect(screen.getByTestId('settings-panel')).toBeInTheDocument())
-    expect(screen.queryByText(/设置加载失败:/)).not.toBeInTheDocument()
-    await flushAsync()
-    expect(callMock).toHaveBeenCalledTimes(2)
+      // 点重试 → 第二次成功 → 设置面板出现,错误文案消失
+      await user.click(screen.getByTestId('settings-retry'))
+      await waitFor(() => expect(screen.getByTestId('settings-panel')).toBeInTheDocument())
+      expect(screen.queryByText(/设置加载失败:/)).not.toBeInTheDocument()
+      await flushAsync()
+      expect(callMock).toHaveBeenCalledTimes(2)
+    } finally {
+      errorSpy.mockRestore()
+    }
   })
 
   it('b. 点重试仍失败:错误屏与重试按钮仍在,get_settings 恰好 2 次', async () => {
-    const user = userEvent.setup()
-    callMock.mockRejectedValue(new Error('一直失败'))
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const user = userEvent.setup()
+      callMock.mockRejectedValue(new Error('一直失败'))
 
-    render(<App />)
-    await user.click(screen.getByTestId('open-settings'))
-    await waitFor(() => expect(screen.getByText(/设置加载失败:/)).toBeInTheDocument())
+      render(<App />)
+      await user.click(screen.getByTestId('open-settings'))
+      await waitFor(() => expect(screen.getByText(/设置加载失败:/)).toBeInTheDocument())
 
-    // 点重试 → 走一遍 loading → 还是错误屏(不报假成功)
-    await user.click(screen.getByTestId('settings-retry'))
-    await waitFor(() => expect(screen.getByText(/设置加载失败:/)).toBeInTheDocument())
-    expect(screen.getByTestId('settings-retry')).toBeInTheDocument()
-    await flushAsync()
-    expect(callMock).toHaveBeenCalledTimes(2)
+      // 点重试 → 走一遍 loading → 还是错误屏(不报假成功)
+      await user.click(screen.getByTestId('settings-retry'))
+      await waitFor(() => expect(screen.getByText(/设置加载失败:/)).toBeInTheDocument())
+      expect(screen.getByTestId('settings-retry')).toBeInTheDocument()
+      await flushAsync()
+      expect(callMock).toHaveBeenCalledTimes(2)
+      // 留痕恰好两条:首次加载失败一条 + 重试失败一条
+      expect(errorSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      errorSpy.mockRestore()
+    }
   })
 })
