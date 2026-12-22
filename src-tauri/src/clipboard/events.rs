@@ -2,13 +2,16 @@
 //!
 //! 谁发(三个入口,都是事务提交成功之后才发;失败/回滚不发):
 //! - 捕获后自动清理:`clipboard/handler.rs` 的 `on_clipboard_change`(`run_cleanup` 成功后)
-//! - 改上限后清理:`commands/settings.rs` 的保存命令(`cleanup_after_settings_update` 返回 `Some(ids)` 时)
+//! - 改上限后清理:`commands/settings.rs` 的 `update_settings` 命令(`cleanup_after_settings_update` 返回 `Some(ids)` 时)
 //! - 清空历史:`commands/clipboard.rs` 的 `clear_history`(`delete_all` 成功后)
 //!
 //! 单条删除(`delete_item`)**不发**:面板在调用成功后已在本地移除该行并减过总数,
 //! 再发一次事件前端会重复剔除。
 //!
-//! payload:`{ "ids": [整数 id,按删除顺序] }`;ids 为空不发(见 [`removed_payload`])。
+//! payload:`{ "ids": [整数 id] }`;ids 为空不发(见 [`removed_payload`])。
+//! ⚠️ ids 顺序不保证:清理路径按删除顺序(有测试钉着),清空历史路径是
+//! `SELECT id FROM clipboard_items` 的库返回顺序(没有 ORDER BY:没有消费方依赖顺序,所以不加);
+//! 消费方按 id 集合处理,不得依赖顺序。
 //!
 //! ⚠️ 跨语言契约(两端镜像):事件名与前端 `src/core/events/index.ts` 的
 //! `TAURI_EVENTS.CLIPBOARD_REMOVED` 必须同名——`src/core/events/index.test.ts`
@@ -22,7 +25,9 @@ pub const CLIPBOARD_REMOVED_EVENT: &str = "clipboard://removed";
 /// [`CLIPBOARD_REMOVED_EVENT`] 的 payload(serde 序列化为 `{ "ids": [...] }`)。
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ClipboardRemovedPayload {
-    /// 被删除条目的 id,按删除顺序
+    /// 被删除条目的 id。顺序不保证:清理路径按删除顺序,清空历史路径是
+    /// `SELECT id FROM clipboard_items` 的库返回顺序(没有 ORDER BY);
+    /// 消费方按 id 集合处理,不得依赖顺序。
     pub ids: Vec<i64>,
 }
 
@@ -48,7 +53,10 @@ pub fn emit_clipboard_removed(app: &AppHandle, ids: &[i64]) {
         return;
     };
     if let Err(e) = app.emit(CLIPBOARD_REMOVED_EVENT, &payload) {
-        log::warn!("[clipboard] emit {CLIPBOARD_REMOVED_EVENT} 失败: {e}");
+        log::warn!(
+            "[clipboard] emit {CLIPBOARD_REMOVED_EVENT} 失败: {} 条, {e}",
+            payload.ids.len()
+        );
     }
 }
 

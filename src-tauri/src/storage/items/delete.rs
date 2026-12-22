@@ -64,9 +64,14 @@ fn ensure_not_pinned(conn: &Connection, id: i64) -> Result<(), AppError> {
 
 /// 清空所有历史(DB 行 + 图片文件)。
 ///
-/// 先读全部条目 id,再逐条引用计数删除图片,再 `DELETE FROM clipboard_items`(CASCADE 清 formats)。
+/// 实际顺序:先查全部图片 file_path,逐条引用计数删除图片文件,再读全部条目 id
+/// (删 DB 行之前;调用方据此发 `clipboard://removed`,前端剔除对应行),
+/// 最后 `DELETE FROM clipboard_items`(CASCADE 清 formats)。
 /// 包 unchecked_transaction,中途失败回滚。
-/// 返回被删条目的 id 列表(调用方据此发 `clipboard://removed`,前端剔除对应行)。
+///
+/// ⚠️ 返回的 id 顺序不保证:这里是 `SELECT id FROM clipboard_items` 的库返回顺序
+/// (没有 ORDER BY:没有消费方依赖顺序,所以不加);清理路径才按删除顺序(有测试钉着)。
+/// 消费方按 id 集合处理,不得依赖顺序。
 pub fn delete_all(conn: &Connection, images_dir: &Path) -> Result<Vec<i64>, AppError> {
     let tx = conn
         .unchecked_transaction()

@@ -309,6 +309,7 @@ mod tests {
 
         let outcome = cleanup_by_retention(&conn, 2, &dir).unwrap();
         assert_eq!(outcome.deleted, 1, "应删 1 条超期");
+        assert_eq!(outcome.deleted, outcome.removed_ids.len(), "不变量:deleted 与 removed_ids 一一对应");
         assert_eq!(outcome.removed_ids, vec![old_id], "removed_ids 应就是真删掉的那条(旧的)");
         assert_ne!(outcome.removed_ids, vec![new_id], "未过期的不该出现在 removed_ids");
         assert_eq!(count_items(&conn), 1, "应剩 1 条");
@@ -352,6 +353,7 @@ mod tests {
 
         let outcome = cleanup_by_capacity(&conn, 2, &dir).unwrap();
         assert_eq!(outcome.deleted, 1, "应删 1 条使总量降到 2MB");
+        assert_eq!(outcome.deleted, outcome.removed_ids.len(), "不变量:deleted 与 removed_ids 一一对应");
         assert_eq!(outcome.removed_ids, vec![oldest_id], "removed_ids 应就是真删掉的那条(最旧的)");
         assert_ne!(outcome.removed_ids, vec![middle_id], "删到达标即停,中等的不该被删");
         assert_eq!(count_items(&conn), 2);
@@ -384,6 +386,7 @@ mod tests {
 
         let outcome = cleanup_by_count(&conn, 3, &dir).unwrap();
         assert_eq!(outcome.deleted, 2, "应删 2 条超限");
+        assert_eq!(outcome.deleted, outcome.removed_ids.len(), "不变量:deleted 与 removed_ids 一一对应");
         assert_eq!(outcome.removed_ids, vec![id_a, id_b], "removed_ids 应就是真删掉的两条最旧(A、B),按删除顺序");
         assert_eq!(count_items(&conn), 3, "应剩 3 条");
 
@@ -428,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn run_cleanup_runs_all_strategies() {
+    fn run_cleanup_retention_strategy() {
         let conn = init_db_in_memory().unwrap();
         let dir = test_images_dir();
         // 10 天前的 + 1 天前的,各 1MB
@@ -439,6 +442,7 @@ mod tests {
         let outcome = run_cleanup(&conn, 7, 0, 0, &dir).unwrap();
         assert_eq!(count_items(&conn), 1, "应只剩 1 条(7天保留删了旧的)");
         assert_eq!(outcome.deleted, 1);
+        assert_eq!(outcome.deleted, outcome.removed_ids.len(), "不变量:deleted 与 removed_ids 一一对应");
         assert_eq!(outcome.removed_ids, vec![old_id], "汇总的 removed_ids 应就是真删掉的那条");
     }
 
@@ -466,6 +470,7 @@ mod tests {
         // 上限 1 条 → 删 2 条最旧
         let outcome = run_cleanup(&conn, 0, 0, 1, &dir).unwrap();
         assert_eq!(count_items(&conn), 1);
+        assert_eq!(outcome.deleted, outcome.removed_ids.len(), "不变量:deleted 与 removed_ids 一一对应");
         assert_eq!(outcome.removed_ids, vec![id_a, id_b], "汇总的 removed_ids 应就是真删掉的两条最旧");
     }
 
@@ -484,6 +489,7 @@ mod tests {
         let outcome = run_cleanup(&conn, 7, 0, 2, &dir).unwrap();
         assert_eq!(count_items(&conn), 2);
         assert_eq!(outcome.deleted, 2, "两策略各删 1 条");
+        assert_eq!(outcome.deleted, outcome.removed_ids.len(), "不变量:deleted 与 removed_ids 一一对应");
         assert_eq!(
             outcome.removed_ids,
             vec![expired_id, oldest_id],
