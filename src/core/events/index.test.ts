@@ -4,7 +4,8 @@
  * 事件名跨语言:Rust 侧 emit 的名字与前端 listen 的名字必须逐字符一致,
  * 错一个字符前端就永远收不到事件且无任何报错(静默失联)。
  * 此锁抽 Rust 源码里所有 `pub const *_EVENT: &str = "...";` 的值
- * (读取范围:clipboard/handler.rs + clipboard/mod.rs + window_control.rs),
+ * (读取范围:clipboard/handler.rs + clipboard/events.rs + clipboard/mod.rs +
+ * window_control.rs),
  * 与 Object.values(TAURI_EVENTS) 比集合相等——任一端加/删/改事件名而另一端
  * 没跟上,这里必红。
  *
@@ -44,10 +45,14 @@ function diffEventNameSets(rust: string[], ts: string[]): string | null {
   return parts.join('; ')
 }
 
-/** 读 Rust 侧定义事件常量的源码(handler.rs + mod.rs + window_control.rs)拼出抽取源。 */
+/** 读 Rust 侧定义事件常量的源码(handler.rs + events.rs + mod.rs + window_control.rs)拼出抽取源。 */
 function readRustEventSource(): string {
   const handler = readFileSync(
     path.join(PROJECT_ROOT, 'src-tauri/src/clipboard/handler.rs'),
+    'utf-8',
+  )
+  const events = readFileSync(
+    path.join(PROJECT_ROOT, 'src-tauri/src/clipboard/events.rs'),
     'utf-8',
   )
   const mod = readFileSync(path.join(PROJECT_ROOT, 'src-tauri/src/clipboard/mod.rs'), 'utf-8')
@@ -55,21 +60,23 @@ function readRustEventSource(): string {
     path.join(PROJECT_ROOT, 'src-tauri/src/window_control.rs'),
     'utf-8',
   )
-  return `${handler}\n${mod}\n${windowControl}`
+  return `${handler}\n${events}\n${mod}\n${windowControl}`
 }
 
 describe('Tauri 事件名两端镜像锁(Rust *_EVENT ↔ TAURI_EVENTS)', () => {
-  it('两端事件名集合相等(防空转:Rust 恰 3 个、TS 恰 3 个,必含 added / watcher-stopped / shown)', () => {
+  it('两端事件名集合相等(防空转:Rust 恰 4 个、TS 恰 4 个,必含 added / removed / watcher-stopped / shown)', () => {
     const rust = extractRustEventNames(readRustEventSource())
     const ts = Object.values(TAURI_EVENTS)
 
     // 防空转:任一端抽不到事件(空集合)直接 fail,不许「空 == 空」蒙混
-    expect(rust.length).toBe(3)
+    expect(rust.length).toBe(4)
     expect(rust).toContain('clipboard://added')
+    expect(rust).toContain('clipboard://removed')
     expect(rust).toContain('clipboard://watcher-stopped')
     expect(rust).toContain('window://shown')
-    expect(ts.length).toBe(3)
+    expect(ts.length).toBe(4)
     expect(ts).toContain('clipboard://added')
+    expect(ts).toContain('clipboard://removed')
     expect(ts).toContain('clipboard://watcher-stopped')
     expect(ts).toContain('window://shown')
 

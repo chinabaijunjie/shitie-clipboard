@@ -13,7 +13,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { applyAddedItem, mergePage, moveToFront, removeItem, sortByPinned, useClipboardItems } from './useClipboardItems'
+import { applyAddedItem, mergePage, moveToFront, removeItem, removeItems, sortByPinned, useClipboardItems } from './useClipboardItems'
 import { call } from '@core/api'
 import type { ClipboardItem } from '@core/types'
 
@@ -24,15 +24,22 @@ import type { ClipboardItem } from '@core/types'
 // vi.mock 工厂被提升到文件顶部,不能直接引用外部 let 变量。
 // 用 vi.hoisted 把可变状态提到工厂能访问的作用域。
 const mockState = vi.hoisted(() => ({
-  /** 捕获 listen 注册的回调,按事件名存(hook 只注册 added 一个监听;watcher-stopped
+  /** 捕获 listen 注册的回调,按事件名存(hook 注册 added / removed 两个监听;watcher-stopped
    *  归应用级模块 useWatcherStopped 管,见 useWatcherStopped.test.ts)。 */
   listenCallbacks: {} as Record<string, (event: { payload: unknown }) => void>,
+  /** 按事件名定向注入「接下来 N 次 listen 调用失败」(0 = 全部成功);removed 注册失败用例用。
+   *  按事件名而不是按调用顺序计数:不依赖「先 added 后 removed」的注册顺序。 */
+  listenRejectTimes: {} as Record<string, number>,
   /** call mock:按命令名返回数据。数组自动包 ListPage;函数按 args 求值。 */
   callData: {} as Record<string, unknown>,
 }))
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async (event: string, cb: (event: { payload: unknown }) => void) => {
+    if ((mockState.listenRejectTimes[event] ?? 0) > 0) {
+      mockState.listenRejectTimes[event] -= 1
+      throw new Error(`listen mock: ${event} 通道故障`)
+    }
     mockState.listenCallbacks[event] = cb
     // 注销函数必须可调用(hook 卸载清理会调它),其行为本身无断言需求
     return () => {}
@@ -67,13 +74,16 @@ function makeItem(id: number, title: string, extra?: Partial<ClipboardItem>): Cl
 
 beforeEach(() => {
   mockState.listenCallbacks = {}
+  mockState.listenRejectTimes = {}
   mockState.callData = {}
   vi.clearAllMocks()
 })
 
 afterEach(() => {
   mockState.listenCallbacks = {}
+  mockState.listenRejectTimes = {}
   mockState.callData = {}
+  vi.useRealTimers()
 })
 
 /**
@@ -162,6 +172,47 @@ describe('removeItem', () => {
     const snapshot = [...original]
 
     removeItem(original, 1)
+
+    expect(original).toEqual(snapshot)
+  })
+})
+
+describe('removeItems(批量剔除,clipboard://removed 用)', () => {
+  it('按 id 批量移除', () => {
+    const items = [makeItem(1, 'A'), makeItem(2, 'B'), makeItem(3, 'C')]
+
+    const result = removeItems(items, [1, 3])
+
+    expect(result).toHaveLength(1)
+    expect(result.map((i) => i.id)).toEqual([2])
+  })
+
+  it('ids 里列表没有的 id 忽略,不报错', () => {
+    const items = [makeItem(1, 'A'), makeItem(2, 'B')]
+
+    const result = removeItems(items, [1, 999])
+
+    expect(result.map((i) => i.id)).toEqual([2])
+  })
+
+  it('空 ids → 原列表不变', () => {
+    const items = [makeItem(1, 'A'), makeItem(2, 'B')]
+
+    const result = removeItems(items, [])
+
+    expect(result).toEqual(items)
+  })
+
+  it('全部命中 → 返回空列表', () => {
+    const items = [makeItem(1, 'A')]
+    expect(removeItems(items, [1])).toEqual([])
+  })
+
+  it('不可变性:不修改原数组', () => {
+    const original = [makeItem(1, 'A'), makeItem(2, 'B')]
+    const snapshot = [...original]
+
+    removeItems(original, [1, 2])
 
     expect(original).toEqual(snapshot)
   })
@@ -617,6 +668,156 @@ describe('useClipboardItems 分页加载', () => {
     })
     expect(result.current.total).toBe(2)
     expect(result.current.items).toHaveLength(2)
+  })
+})
+
+// ============================================================
+// clipboard://removed 事件测试(renderHook)
+// 后端自动清理 / 改上限清理 / 清空历史后,把真删掉的 id 推过来,前端剔除对应行。
+// ============================================================
+
+describe('useClipboardItems removed 事件(后端删除联动)', () => {
+  it('removed 含列表里的 id → 行消失、total 减对、hasMore 跟着变', async () => {
+    // 5 条在库里,只加载出 3 条 → hasMore true
+    mockState.callData = {
+      list_items: { items: [makeItem(1, '甲'), makeItem(2, '乙'), makeItem(3, '丙')], total: 5 },
+    }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    expect(result.current.hasMore).toBe(true)
+
+    // 后端清了 id=2(列表里)和 id=90(没加载出来的):无筛选 → total 按 ids 全量减 2
+    act(() => {
+      emitTauriEvent('clipboard://removed', { ids: [2, 90] })
+    })
+
+    expect(result.current.items.map((it) => it.id)).toEqual([1, 3])
+    expect(result.current.total).toBe(3)
+    expect(result.current.hasMore).toBe(true) // 2 < 3,还有下一页
+  })
+
+  it('搜索模式:removed 事件忽略(搜索结果是快照,与 added 同口径)', async () => {
+    mockState.callData = {
+      list_items: [makeItem(1, '甲'), makeItem(2, '乙')],
+      search_items: [makeItem(1, '甲')],
+    }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    await act(async () => {
+      await result.current.search('甲')
+    })
+    expect(result.current.searchQuery).toBe('甲')
+    expect(result.current.items).toHaveLength(1)
+
+    act(() => {
+      emitTauriEvent('clipboard://removed', { ids: [1] })
+    })
+
+    // 快照不动:列表仍是搜索结果,total 也不变
+    expect(result.current.items.map((it) => it.id)).toEqual([1])
+    expect(result.current.total).toBe(1)
+  })
+
+  it('有类型筛选:total 只减「列表里确实被剔掉的条数」(没加载出来的看不出是否命中筛选)', async () => {
+    mockState.callData = {
+      list_items: { items: [makeItem(1, '甲'), makeItem(2, '乙')], total: 5 },
+    }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    // 设置筛选(触发重拉,假后端返回同一页)
+    await act(async () => {
+      await result.current.setKindFilter(['text'])
+    })
+    expect(result.current.items).toHaveLength(2)
+    expect(result.current.total).toBe(5)
+
+    // 后端清了 id=1(列表里)和 id=90、91(没加载出来的):只减列表里剔掉的 1 条
+    act(() => {
+      emitTauriEvent('clipboard://removed', { ids: [1, 90, 91] })
+    })
+
+    expect(result.current.items.map((it) => it.id)).toEqual([2])
+    // 有筛选:只减列表里剔掉的 1 条(5→4),不是 ids 全量(5→2)
+    expect(result.current.total).toBe(4)
+  })
+
+  it('payload 不合法 → console.error,列表与 total 不动', async () => {
+    mockState.callData = {
+      list_items: { items: [makeItem(1, '甲'), makeItem(2, '乙')], total: 2 },
+    }
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    act(() => {
+      emitTauriEvent('clipboard://removed', { ids: '不是数组' })
+    })
+
+    expect(result.current.items.map((it) => it.id)).toEqual([1, 2])
+    expect(result.current.total).toBe(2)
+    expect(errorSpy).toHaveBeenCalledWith('[clipboard] removed 事件 payload 校验失败:', expect.anything())
+    errorSpy.mockRestore()
+  })
+
+  it('ids 为空数组 → 不动(发送侧不发空事件,防御分支)', async () => {
+    mockState.callData = {
+      list_items: { items: [makeItem(1, '甲')], total: 1 },
+    }
+    const { result } = renderHook(() => useClipboardItems())
+    await flushAsync()
+
+    act(() => {
+      emitTauriEvent('clipboard://removed', { ids: [] })
+    })
+
+    expect(result.current.items.map((it) => it.id)).toEqual([1])
+    expect(result.current.total).toBe(1)
+  })
+
+  it('removed 监听注册失败(重试耗尽)→ console.error、listenFailed 仍 false、added 通道照常', async () => {
+    // 按事件名定向注入:removed 的 3 次尝试全失败,added 不受影响(不靠注册顺序碰运气)
+    mockState.listenRejectTimes = { 'clipboard://removed': 99 }
+    mockState.callData = { list_items: [makeItem(1, '甲')] }
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.useFakeTimers()
+
+    const { result } = renderHook(() => useClipboardItems())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    // added 注册成功;removed 首次失败,重试在等
+    expect(mockState.listenCallbacks['clipboard://added']).toBeTruthy()
+    expect(mockState.listenCallbacks['clipboard://removed']).toBeUndefined()
+    expect(result.current.listenFailed).toBe(false) // 重试未耗尽,不算失败
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000) // 第一次重试(失败)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000) // 第二次重试(失败,耗尽)
+    })
+
+    expect(mockState.listenCallbacks['clipboard://removed']).toBeUndefined()
+    // removed 通道失败不点亮 added 的 listenFailed
+    expect(result.current.listenFailed).toBe(false)
+    expect(errorSpy).toHaveBeenCalledWith(
+      '[clipboard] removed 监听注册失败(已重试):',
+      expect.anything(),
+    )
+
+    // added 通道照常:事件照常更新列表
+    act(() => {
+      emitTauriEvent('clipboard://added', makeItem(2, '新'))
+    })
+    expect(result.current.items.map((it) => it.id)).toEqual([2, 1])
+    expect(result.current.listenFailed).toBe(false)
+
+    errorSpy.mockRestore()
+    vi.useRealTimers()
   })
 })
 

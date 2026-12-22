@@ -6,6 +6,7 @@
 import {
   callsOf,
   fakeBackend,
+  fireItemsRemoved,
   getSearchInput,
   makeItem,
   renderLoadedPanel,
@@ -18,13 +19,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-// listen mock:只捕获 clipboard://added 的回调(存进 fakeBackend.state.listenCallback,供用例手动触发后端 emit);
-// 其它事件名的注册照常返回注销函数。
+// listen mock:只捕获 clipboard://added 与 clipboard://removed 的回调(分别存进
+// fakeBackend.state.listenCallback / removedCallback,供用例手动触发后端 emit);
+// 注销函数只清自己这个事件名的槽位(面板同时挂着 added / removed / shown,互不抹除)。
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async (_event: string, cb: (event: { payload: unknown }) => void) => {
     if (_event === 'clipboard://added') fakeBackend.state.listenCallback = cb
+    if (_event === 'clipboard://removed') fakeBackend.state.removedCallback = cb
     return () => {
-      fakeBackend.state.listenCallback = null
+      if (_event === 'clipboard://added') fakeBackend.state.listenCallback = null
+      if (_event === 'clipboard://removed') fakeBackend.state.removedCallback = null
     }
   }),
 }))
@@ -125,6 +129,28 @@ describe('SpotlightPanel 选中跟随(选中状态为条目 id)', () => {
     await waitFor(() => expect(document.querySelectorAll('li[data-index]')).toHaveLength(4))
     expect(screen.getByText('新来条目', { selector: 'li span' })).toBeInTheDocument()
     expect(selectedRowIndex()).toBe(1)
+    expect(selectedRowTitle()).toBe('第一条')
+  })
+
+  // 后端清理删掉了选中行(clipboard://removed 含它的 id)→ 该行从界面消失,
+  // 选中由现成的回落规则落到第 0 条(usePanelSelection:选中的 id 不在新列表 → 选第 0 条)。
+  // 这是「幽灵行」修复的面板层验证:后端自动清理 / 改上限 / 清空历史后,列表同步收窄,不留死行。
+  it('选中第 2 条时收到含它的 removed 事件:该行从界面消失,选中落到第 0 条', async () => {
+    const user = userEvent.setup()
+    await renderLoadedPanel()
+    await settleMountDebounce()
+
+    // 加载后第 0 行已自动选中,↓ 一次落到第 1 行(第二条)
+    await user.keyboard('{ArrowDown}')
+    expect(selectedRowTitle()).toBe('第二条')
+
+    // 后端清掉了 id=2(夹具三条里的第二条;只删它一条)
+    await fireItemsRemoved([2])
+
+    // 该行从界面消失,列表剩两行;选中落到第 0 条(第一条)
+    await waitFor(() => expect(document.querySelectorAll('li[data-index]')).toHaveLength(2))
+    expect(screen.queryByText('第二条', { selector: 'li span' })).not.toBeInTheDocument()
+    expect(selectedRowIndex()).toBe(0)
     expect(selectedRowTitle()).toBe('第一条')
   })
 

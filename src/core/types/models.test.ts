@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { describe, expect, it } from 'vitest'
-import { StorageStatsSchema } from './models'
+import { ClipboardRemovedEventSchema, StorageStatsSchema } from './models'
 
 // vitest 跑测试时的 cwd 是工程根(vitest.config.ts 所在处)
 const PROJECT_ROOT = process.cwd()
@@ -121,5 +121,19 @@ describe('StorageStats 两端镜像锁(models.rs ↔ StorageStatsSchema)', () =>
       rustSource.match(re),
       'StorageStats 上方必须紧跟 #[serde(rename_all = "camelCase")]',
     ).not.toBeNull()
+  })
+})
+
+describe('ClipboardRemovedEventSchema(clipboard://removed 事件 payload)', () => {
+  it('合法 payload:{ ids: [整数] } 解析成功;空数组也合法(空不发是发送侧契约,校验不拦)', () => {
+    expect(ClipboardRemovedEventSchema.safeParse({ ids: [7, 3, 9] }).success).toBe(true)
+    expect(ClipboardRemovedEventSchema.safeParse({ ids: [] }).success).toBe(true)
+  })
+
+  it('畸形 payload 必须失败:缺 ids / 非数组 / 元素非数字 / 元素非整数', () => {
+    expect(ClipboardRemovedEventSchema.safeParse({}).success).toBe(false)
+    expect(ClipboardRemovedEventSchema.safeParse({ ids: '1,2' }).success).toBe(false)
+    expect(ClipboardRemovedEventSchema.safeParse({ ids: [1, 'x'] }).success).toBe(false)
+    expect(ClipboardRemovedEventSchema.safeParse({ ids: [1.5] }).success).toBe(false)
   })
 })

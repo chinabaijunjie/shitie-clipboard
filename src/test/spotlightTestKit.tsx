@@ -53,6 +53,8 @@ const fakeBackend = vi.hoisted(() => {
     shortcutStatusFailTimes: number
     /** 捕获 listen 注册的 added 回调(用例可手动触发后端 emit);null = 未注册/已注销 */
     listenCallback: ((event: { payload: unknown }) => void) | null
+    /** 捕获 listen 注册的 clipboard://removed 回调(用例可手动触发「条目被清理/清空」);null = 未注册/已注销 */
+    removedCallback: ((event: { payload: unknown }) => void) | null
     /** 捕获 listen 注册的 window://shown 回调(用例可手动触发「面板已显示」);null = 未注册/已注销 */
     shownCallback: ((event: { payload: unknown }) => void) | null
     /** 按命令名的放行闸门:call mock 在调 handle 前取出并 await(取到即删,一次性);空对象 = 没有闸门 */
@@ -65,6 +67,7 @@ const fakeBackend = vi.hoisted(() => {
     nextShortcutStatusError: null,
     shortcutStatusFailTimes: 0,
     listenCallback: null,
+    removedCallback: null,
     shownCallback: null,
     gates: {},
   }
@@ -280,6 +283,7 @@ export function resetFakeBackend(): void {
   fakeBackend.state.nextShortcutStatusError = null
   fakeBackend.state.shortcutStatusFailTimes = 0
   fakeBackend.state.listenCallback = null
+  fakeBackend.state.removedCallback = null
   fakeBackend.state.shownCallback = null
   fakeBackend.state.gates = {}
 }
@@ -292,5 +296,17 @@ export function resetFakeBackend(): void {
 export async function firePanelShown(): Promise<void> {
   await act(async () => {
     fakeBackend.state.shownCallback?.({ payload: null })
+  })
+}
+
+/**
+ * 用 act 触发「条目已被清理/清空」(模拟后端在自动清理 / 改上限清理 / 清空历史
+ * 事务提交后发出的 clipboard://removed 事件,payload 形状与 Rust
+ * ClipboardRemovedPayload 对齐:{ ids: number[] })。
+ * 组件尚未注册监听(removedCallback 为 null)时静默空转——用例靠断言列表行为发现异常。
+ */
+export async function fireItemsRemoved(ids: number[]): Promise<void> {
+  await act(async () => {
+    fakeBackend.state.removedCallback?.({ payload: { ids } })
   })
 }

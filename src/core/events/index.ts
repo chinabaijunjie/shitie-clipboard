@@ -82,6 +82,14 @@ export const TAURI_EVENTS = {
   /** 新增或去重更新一条剪贴板记录(watcher 捕获后 emit) */
   CLIPBOARD_ADDED: 'clipboard://added',
   /**
+   * 条目被清理/清空后推送被删 id 列表(payload 为 { ids: number[] },按删除顺序;
+   * ids 为空不发)。后端只在三个入口发:捕获后自动清理、改上限后清理、清空历史
+   * (单条删除不发,面板本地已移除)。
+   * 镜像自 src-tauri/src/clipboard/events.rs::CLIPBOARD_REMOVED_EVENT——
+   * 事件名跨语言,改任一端必须同一轮同步另一端(index.test.ts 有镜像锁)。
+   */
+  CLIPBOARD_REMOVED: 'clipboard://removed',
+  /**
    * 监听线程意外停止(应用还活着但复制不再进历史,提示用户重启)。
    * 镜像自 src-tauri/src/clipboard/mod.rs::WATCHER_STOPPED_EVENT——
    * 事件名跨语言,改任一端必须同一轮同步另一端(index.test.ts 有镜像锁)。

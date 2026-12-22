@@ -4,18 +4,21 @@
  * 职责(单一):管理剪贴板列表数据状态。
  * - 初次加载:invoke('list_items')
  * - 实时更新:订阅 clipboard://added 事件(注册失败自动重试)→ 把新条目前置(去重)
+ * - 后端删除联动:订阅 clipboard://removed 事件(自动清理 / 改上限清理 / 清空历史后,
+ *   后端把真删掉的 id 推过来)→ 按 id 把对应行剔掉、总数减下去(单条删除不走这条,
+ *   deleteItem 已在本地移除,再处理会重复)
  * - 删除:invoke('delete_item') → 从列表移除
  *
  * 不关心 UI 怎么展示(那是 ClipboardList 的事),不关心键盘交互(那是 SpotlightPanel 的事),
  * 也不关心监听线程是否已停止:见 useWatcherStopped(应用级状态,不随面板卸载丢失)。
  *
- * 随写随测(§1.22):列表更新逻辑抽成纯函数 applyAddedItem / removeItem,可单测。
+ * 随写随测(§1.22):列表更新逻辑抽成纯函数 applyAddedItem / removeItem / removeItems,可单测。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { call } from '@core/api'
 import { TAURI_EVENTS } from '@core/events'
-import { ClipboardItemSchema, ListPageSchema } from '@core/types'
+import { ClipboardItemSchema, ClipboardRemovedEventSchema, ListPageSchema } from '@core/types'
 import type { ClipboardItem } from '@core/types'
 import { toErrorMessage } from '@core/utils'
 
@@ -62,6 +65,17 @@ export function applyAddedItem(items: ClipboardItem[], added: ClipboardItem): Cl
 /** 从列表移除指定 id(不可变更新)。纯函数,可单测。 */
 export function removeItem(items: ClipboardItem[], id: number): ClipboardItem[] {
   return items.filter((it) => it.id !== id)
+}
+
+/**
+ * 从列表移除一批 id(不可变更新;ids 里列表没有的忽略)。纯函数,可单测。
+ *
+ * 后端 clipboard://removed 事件按 id 批量剔除用:自动清理 / 改上限清理 / 清空历史后,
+ * 后端把真删掉的 id 列表推过来,这里一次剔干净。
+ */
+export function removeItems(items: ClipboardItem[], ids: readonly number[]): ClipboardItem[] {
+  const gone = new Set(ids)
+  return items.filter((it) => !gone.has(it.id))
 }
 
 /**
@@ -301,11 +315,49 @@ export function useClipboardItems(): UseClipboardItemsResult {
       if (!cancelled) setListenFailed(true)
     })
 
+    // 监听后端删除事件(自动清理 / 改上限清理 / 清空历史后,后端把真删掉的 id 推过来)。
+    // 与 added 同一个挂载 effect 里注册(顺序:先 added 后 removed)、同一个清理函数注销。
+    // 注册失败同样自动重试;耗尽仍失败只记日志、**不**点亮 listenFailed——那是 added 通道的
+    // 标志(点亮会让右上角出「新复制的内容不会实时出现」,而 added 不受影响);
+    // removed 通道失败只影响「已清理的行可能留在列表里」,即修复前的表现,搜索/筛选/重拉自愈。
+    const removedSubscription = subscribeTauriEvent<unknown>(
+      TAURI_EVENTS.CLIPBOARD_REMOVED,
+      (payload) => {
+        if (cancelled) return
+        if (searchQueryRef.current !== null) return // 搜索模式:结果是快照,忽略(与 added 同口径)
+        let ids: readonly number[]
+        try {
+          // §8 边界校验:事件 payload 经 Zod 校验,不合法只记日志、列表不动
+          const parsed = ClipboardRemovedEventSchema.parse(payload)
+          ids = parsed.ids
+        } catch (e) {
+          console.error('[clipboard] removed 事件 payload 校验失败:', e)
+          return
+        }
+        if (ids.length === 0) return
+        // total 口径:无类型筛选时,所有被删条目都算在 total 里(含没加载出来的)→ 按 ids 全量减;
+        // 有类型筛选时,没加载出来的条目看不出是否命中筛选 → 只减列表里确实被剔掉的条数
+        // (滚到底加载下一页时按后端总数校正)。
+        const removedInList = itemsRef.current.filter((it) => ids.includes(it.id)).length
+        setItems((prev) => removeItems(prev, ids))
+        setTotal((t) =>
+          kindFilterRef.current.length === 0
+            ? Math.max(0, t - ids.length)
+            : Math.max(0, t - removedInList),
+        )
+      },
+      { isCancelled: () => cancelled },
+    )
+    removedSubscription.catch((e: unknown) => {
+      console.error('[clipboard] removed 监听注册失败(已重试):', e)
+    })
+
     return () => {
       cancelled = true
       // 注销的唯一路径在这里:卸载时订阅已就绪就立即注销,尚未返回则在拿到注销函数的那一刻注销(恰好一次);
       // 已失败的那次上面 catch 里记过日志,这里只防未处理的 rejection
       void subscription.then((off) => off()).catch(() => {})
+      void removedSubscription.then((off) => off()).catch(() => {})
     }
   }, [])
 

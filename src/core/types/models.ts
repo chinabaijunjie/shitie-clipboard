@@ -44,6 +44,12 @@ export const ListPageSchema = z.object({
   total: z.number().int().nonnegative(),
 })
 
+/** clipboard://removed 事件 payload 的 Zod schema(校验后端事件推送,§8 边界校验)。
+ *  镜像 Rust clipboard/events.rs 的 ClipboardRemovedPayload:{ ids: [整数 id,按删除顺序] }。 */
+export const ClipboardRemovedEventSchema = z.object({
+  ids: z.array(z.number().int()),
+})
+
 export interface ListPage {
   readonly items: ClipboardItem[]
   readonly total: number
