@@ -27,6 +27,8 @@ interface StorageStatsPanelProps {
   loading: boolean
   /** 统计加载失败原因;非空时 stats 不可信,不渲染数字、禁用清除按钮 */
   error: string | null
+  /** 点「重试」:由容器接到 useStorageStats 的 retry(卡片回到「统计中…」后重拉) */
+  onRetry: () => void
   /** 置顶条数(确认文字写明「含 N 条置顶」——置顶的也会一起清除) */
   pinned: number
   onClear: () => Promise<void>
@@ -72,6 +74,7 @@ export function StorageStatsPanel({
   storageBytes,
   loading,
   error,
+  onRetry,
   pinned,
   onClear,
 }: StorageStatsPanelProps) {
@@ -122,8 +125,13 @@ export function StorageStatsPanel({
       {loading ? (
         <div className="py-4 text-center text-[10px] text-text-tertiary">统计中…</div>
       ) : error ? (
+        // <p> 与 className 同原错误分支,一个字不改;「重试」在 <p> 里面、紧跟文案,
+        // 同一行居中、颜色继承本行 text-destructive(照 spotlight/LoadErrorRow 的写法)
         <p role="alert" className="py-2 text-center text-[10px] text-destructive">
-          统计加载失败:{error}
+          <span>统计加载失败:{error}</span>
+          <button type="button" data-testid="stats-retry" className="ml-2 underline underline-offset-2" onClick={onRetry}>
+            重试
+          </button>
         </p>
       ) : (
         <div className="grid grid-cols-4 gap-1.5">

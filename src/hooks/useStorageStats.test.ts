@@ -12,6 +12,8 @@
  * - 成功后再失败:error 换成最新失败原因(stats 留旧值,面板按 error 停显)
  * - 清除成功:clearAll 后自动 refresh,stats 换成新快照
  * - 清除失败:clearAll 原样向上抛(不吞),统计的 error 不受牵连
+ * - 失败后 retry():清 error、置 loading 后重拉(卡片回到「统计中…」),成功后 stats 就位
+ * - retry() 再失败:error 重新置位、不向上抛(与 clearAll 的「原样抛」形成对照)
  *
  * mock 写法照 useSettings.test.ts:保留 @core/api 的真实导出,只替换 call。
  */
@@ -160,5 +162,62 @@ describe('useStorageStats', () => {
     expect(result.current.error).toBeNull()
     expect(result.current.stats).toEqual(makeStats())
     expect(errorSpy).not.toHaveBeenCalled()
+  })
+
+  it('加载失败后 retry():请求在途时 loading 为 true、error 已清;成功后 stats 就位', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let phase: 'first' | 'second' = 'first'
+    let resolveRetry!: (value: StorageStats) => void
+    apiMock.handlers['get_storage_stats'] = () => {
+      if (phase === 'first') throw new Error('数据库打不开')
+      // 重试请求悬着不落定,钉住「在途」状态
+      return new Promise<StorageStats>((resolve) => {
+        resolveRetry = resolve
+      })
+    }
+    const { result } = renderHook(() => useStorageStats())
+    await flushAsync()
+    expect(result.current.error).toBe('数据库打不开')
+    expect(result.current.loading).toBe(false)
+
+    phase = 'second'
+    let retryPromise!: Promise<void>
+    act(() => {
+      retryPromise = result.current.retry()
+    })
+    // 请求在途:卡片回到「统计中…」状态,旧 error 已清(不残留上一次的失败原因)
+    expect(result.current.loading).toBe(true)
+    expect(result.current.error).toBeNull()
+
+    resolveRetry(makeStats({ total: 99 }))
+    await act(async () => {
+      await retryPromise
+    })
+    expect(result.current.loading).toBe(false)
+    expect(result.current.stats).toEqual(makeStats({ total: 99 }))
+    expect(result.current.error).toBeNull()
+    expect(errorSpy).toHaveBeenCalled()
+  })
+
+  it('retry() 再失败:error 重新置位、不向上抛', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failures = ['数据库打不开', '重试还是挂了']
+    let callIndex = 0
+    apiMock.handlers['get_storage_stats'] = () => {
+      const message = failures[Math.min(callIndex, failures.length - 1)]
+      callIndex += 1
+      throw new Error(message)
+    }
+    const { result } = renderHook(() => useStorageStats())
+    await flushAsync()
+    expect(result.current.error).toBe('数据库打不开')
+
+    // 不向上抛:retry() 正常 resolve(哪怕底层请求失败),失败只体现在 error 上
+    await act(async () => {
+      await expect(result.current.retry()).resolves.toBeUndefined()
+    })
+    expect(result.current.error).toBe('重试还是挂了')
+    expect(result.current.loading).toBe(false)
+    expect(errorSpy).toHaveBeenCalled()
   })
 })

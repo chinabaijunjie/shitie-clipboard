@@ -32,6 +32,7 @@ function baseProps(overrides: Partial<PanelProps> = {}): PanelProps {
     storageBytes: 2048,
     loading: false,
     error: null,
+    onRetry: vi.fn(),
     pinned: 0,
     onClear: vi.fn().mockResolvedValue(undefined),
     ...overrides,
@@ -199,5 +200,32 @@ describe('StorageStatsPanel(统计加载失败展示)', () => {
     expect(screen.getByText('统计中…')).toBeInTheDocument()
     expect(screen.queryByText(/统计加载失败/)).not.toBeInTheDocument()
     expect(screen.queryByText(/共 \d+ 条/)).not.toBeInTheDocument()
+  })
+
+  it('加载失败时有「重试」按钮;点击 → onRetry 恰好被调 1 次', async () => {
+    const user = userEvent.setup()
+    const onRetry = vi.fn()
+    render(<StorageStatsPanel {...baseProps({ error: '数据库打不开', onRetry })} />)
+    const retryBtn = screen.getByTestId('stats-retry')
+    expect(retryBtn).toBeInTheDocument()
+    await user.click(retryBtn)
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it('「重试」排在红字后面:与文案同一个 role=alert 的 <p> 里,<p> 子元素恰好两个、span 在前按钮在后,className 逐字不变', () => {
+    const onRetry = vi.fn()
+    render(<StorageStatsPanel {...baseProps({ error: '数据库打不开', onRetry })} />)
+    const alert = screen.getByRole('alert')
+    expect(alert.tagName).toBe('P')
+    expect(alert.className).toBe('py-2 text-center text-[10px] text-destructive')
+    const children = Array.from(alert.children)
+    expect(children).toHaveLength(2)
+    expect(children[0].tagName).toBe('SPAN')
+    expect(children[0].textContent).toBe('统计加载失败:数据库打不开')
+    expect(children[1].tagName).toBe('BUTTON')
+    const btn = children[1]
+    expect(btn).toBe(screen.getByTestId('stats-retry'))
+    expect(btn.textContent).toBe('重试')
+    expect(btn.getAttribute('type')).toBe('button')
   })
 })

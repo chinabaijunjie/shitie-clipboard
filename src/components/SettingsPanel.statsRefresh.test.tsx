@@ -9,6 +9,7 @@
  * - b. onUpdate 以 SETTINGS_CLEANUP_FAILED 拒绝(设置已存上、按新上限清理失败)
  *      → 仍恰好 2 次,底栏有红字
  * - c. 对照:改与上限无关的设置(主题)→ 也恰好 2 次(不只上限类字段才刷新)
+ * - d. 首次加载失败 → 卡片显示红字与「重试」;点重试 → 恰好 2 次,显示第二批数字
  *
  * mock 写法:
  * - @tauri-apps/plugin-autostart 整体 mock(vitest 环境 import.meta.env.DEV 恒为 true,
@@ -150,5 +151,32 @@ describe('SettingsPanel 保存后统计自动刷新', () => {
     await waitFor(() => expect(screen.getByText('共 42 条 · 5.0 MB')).toBeInTheDocument())
     await flushAsync()
     expect(callMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('d. 首次加载失败 → 错误行有「重试」;点重试 → get_storage_stats 恰好 2 次,显示第二批数字', async () => {
+    const user = userEvent.setup()
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const onUpdate = vi.fn(async () => {})
+    // 首批拒绝,次批(重试)给第二批数字
+    callMock
+      .mockRejectedValueOnce(new Error('数据库打不开'))
+      .mockResolvedValueOnce(statsFixture(42, 20, 5 * 1024 * 1024))
+
+    render(<SettingsPanel settings={baseSettings} onUpdate={onUpdate} onBack={vi.fn()} />)
+
+    // 首次加载失败:卡片显示红字文案 + 重试按钮
+    await waitFor(() => expect(screen.getByText('统计加载失败:数据库打不开')).toBeInTheDocument())
+    expect(screen.getByTestId('stats-retry')).toBeInTheDocument()
+
+    // 点重试 → 恰好 2 次,卡片显示第二批数字,错误行与重试入口退场
+    // (在途「统计中…」中间态由 useStorageStats.test.ts 的 retry 用例钉住;
+    //  mockResolvedValueOnce 在 microtask 落定,集成层观测不到该瞬态,不硬测)
+    await user.click(screen.getByTestId('stats-retry'))
+    await waitFor(() => expect(screen.getByText('共 42 条 · 5.0 MB')).toBeInTheDocument())
+    await flushAsync()
+    expect(callMock).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText(/统计加载失败/)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('stats-retry')).not.toBeInTheDocument()
+    expect(errorSpy).toHaveBeenCalled()
   })
 })

@@ -23,6 +23,8 @@ export interface UseStorageStatsResult {
   error: string | null
   /** 重新加载统计数据 */
   refresh: () => Promise<void>
+  /** 加载失败后的重试入口:清 error、置 loading 后重拉(卡片回到「统计中…」);失败置 error、不向上抛 */
+  retry: () => Promise<void>
   /** 清空所有历史(调后端 clear_history),成功后自动刷新 */
   clearAll: () => Promise<void>
 }
@@ -47,6 +49,15 @@ export function useStorageStats(): UseStorageStatsResult {
     }
   }, [])
 
+  // 加载失败后的重试入口:先清 error、置 loading(卡片回到「统计中…」)再重拉;
+  // 失败照旧置 error、不向上抛。与 refresh 的分工:refresh 是「不置 loading 的
+  // 静默刷新」(保存设置后用,卡片不闪),retry 才带加载态。
+  const retry = useCallback(async () => {
+    setError(null)
+    setLoading(true)
+    await refresh()
+  }, [refresh])
+
   // 初次加载
   useEffect(() => {
     void refresh()
@@ -57,5 +68,5 @@ export function useStorageStats(): UseStorageStatsResult {
     await refresh()
   }, [refresh])
 
-  return { stats, loading, error, refresh, clearAll }
+  return { stats, loading, error, refresh, retry, clearAll }
 }
