@@ -159,6 +159,8 @@ export interface UseClipboardItemsResult {
   search: (query: string) => Promise<void>
   /** 立即退出搜索模式并回到全量列表(面板呼出复位专用)。不在搜索模式时空转。失败置 error、不向上抛。 */
   resetToFullList: () => Promise<void>
+  /** 加载失败后重试:按当前搜索词与筛选重拉第 0 页(就是 `reload`);失败置 error、不向上抛。 */
+  retry: () => Promise<void>
   /** 把指定 id 的条目移到列表最前(回填后前置)。同步更新本地列表。 */
   moveToFront: (id: number) => void
   /** 切换置顶状态(置顶/取消置顶)。同步更新本地列表排序。失败抛错给调用方处理。 */
@@ -367,5 +369,5 @@ export function useClipboardItems(): UseClipboardItemsResult {
     )
   }, [])
 
-  return { items, loading, error, listenFailed, total, hasMore: items.length < total, loadingMore, loadMoreFailed, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, moveToFront: moveToFrontAction, togglePin }
+  return { items, loading, error, listenFailed, total, hasMore: items.length < total, loadingMore, loadMoreFailed, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, retry: reload, moveToFront: moveToFrontAction, togglePin }
 }

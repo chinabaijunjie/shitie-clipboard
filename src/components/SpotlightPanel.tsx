@@ -28,6 +28,7 @@ import { useItemFullText } from '@hooks/useItemFullText'
 import { ClipboardList } from '@components/ClipboardList'
 import { ItemPreviewPanel } from '@components/ItemPreviewPanel'
 import { statusIndicator } from '@components/spotlight/status'
+import { LoadErrorRow } from '@components/spotlight/LoadErrorRow'
 import { PanelHeader } from '@components/spotlight/PanelHeader'
 import { TypeFilterRow } from '@components/spotlight/TypeFilterRow'
 import { PanelFooter } from '@components/spotlight/PanelFooter'
@@ -49,7 +50,7 @@ interface SpotlightPanelProps {
 }
 
 export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
-  const { items, loading, error, listenFailed, total, hasMore, loadingMore, loadMoreFailed, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, moveToFront, togglePin } = useClipboardItems()
+  const { items, loading, error, listenFailed, total, hasMore, loadingMore, loadMoreFailed, loadMore, searchQuery, kindFilter, setKindFilter, deleteItem, search, resetToFullList, retry, moveToFront, togglePin } = useClipboardItems()
   // 监听线程是否已停止:应用级状态(useWatcherStopped 模块级闩锁),不随本面板卸载丢失
   const watcherStopped = useWatcherStopped()
   // 这条通道自己的订阅重试耗尽仍失败:stopped 警告送不到,必须提示用户重启应用
@@ -180,7 +181,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
             className="scrollbar-thin flex-1 overflow-y-auto overflow-x-hidden py-1"
           >
             {error ? (
-              <p className="py-8 text-center text-xs text-destructive">加载失败:{error}</p>
+              <LoadErrorRow message={error} onRetry={() => void retry()} />
             ) : loading ? (
               <p className="py-8 text-center text-xs text-text-secondary">加载中…</p>
             ) : (
