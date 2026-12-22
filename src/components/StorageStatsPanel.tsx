@@ -125,8 +125,7 @@ export function StorageStatsPanel({
       {loading ? (
         <div className="py-4 text-center text-[10px] text-text-tertiary">统计中…</div>
       ) : error ? (
-        // <p> 与 className 同原错误分支,一个字不改;「重试」在 <p> 里面、紧跟文案,
-        // 同一行居中、颜色继承本行 text-destructive(照 spotlight/LoadErrorRow 的写法)
+        // 「重试」在 <p> 里面、紧跟文案,同一行居中、颜色继承本行 text-destructive(照 spotlight/LoadErrorRow 的写法)
         <p role="alert" className="py-2 text-center text-[10px] text-destructive">
           <span>统计加载失败:{error}</span>
           <button type="button" data-testid="stats-retry" className="ml-2 underline underline-offset-2" onClick={onRetry}>

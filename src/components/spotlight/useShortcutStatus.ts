@@ -16,7 +16,8 @@ export function useShortcutStatus(probe: ProbeStatus): ShortcutRegistration {
   const [shortcutState, setShortcutState] = useState<ShortcutRegistration>('unknown')
   // 后端就绪后读一次快捷键注册状态(探活成功才读);读失败立即重试一次,
   // 两次都失败置 'unreadable'——右上角换琥珀点提示,不再被绿点「后端就绪」盖住。
-  // 每次失败各留一条控制台记录方便排查;cleanup 之后(卸载或 probe 变了)不再写 state。
+  // 每次失败各留一条控制台记录方便排查;cleanup 之后(卸载或 probe 变了)不再写 state;
+  // 失败触发的那一次重试请求本身不拦(只读请求,结果作废)。
   useEffect(() => {
     if (probe !== 'ready') return
     let cancelled = false

@@ -42,8 +42,9 @@ export function usePanelKeyboard(deps: PanelKeyboardDeps): void {
     loadMore,
   } = deps
   useEffect(() => {
-    // 当前选中条目由下标现算(与 usePanelSelection 同式):可现算的值不从外面传,
-    // 依赖数组也能少一项,只随 items / selectedIndex 变化重挂监听
+    // 当前选中条目由下标现算(与 usePanelSelection 同式):它是 items / selectedIndex 的派生值,
+    // 不会单独变化,所以不再作为属性传入、也不进依赖数组;items.length 与 items 重复,一并去掉。
+    // 监听仍随下方依赖数组的任一项变化重挂(含 searchText 与各回调)。
     const selectedItem = selectedIndex >= 0 ? (items[selectedIndex] ?? null) : null
     // ↑↓ 移动选中(聚焦/非聚焦分支共用):nextIndex 算新下标 → 存对应条目的 id
     const moveSelection = (direction: -1 | 1) => {

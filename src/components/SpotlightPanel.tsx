@@ -209,7 +209,7 @@ export function SpotlightPanel({ onOpenSettings }: SpotlightPanelProps) {
                 }}
               />
             )}
-            {/* 触底加载指示:加载中… / 加载失败，下滑重试 / ↓ 继续下滑加载更多 / 已加载全部 N 条(total 仅在非空时有意义) */}
+            {/* 触底加载指示(四种状态与文案见 spotlight/listHint.ts;total 仅在非空时有意义) */}
             {!error && !loading && items.length > 0 && (
               <p className="py-2 text-center text-[10px] text-text-tertiary select-none">
                 {listHint({ loadingMore, loadMoreFailed, hasMore, total })}
